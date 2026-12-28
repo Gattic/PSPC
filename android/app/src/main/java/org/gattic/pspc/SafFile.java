@@ -3,47 +3,40 @@ package org.gattic.pspc;
 import android.content.Context;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
-import android.system.Os;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Exposes a SAF document to the native runtime through a short-lived symlink to
- * /proc/self/fd/N. The descriptor stays open for the lifetime of the Link, so the runtime can
- * open, seek and mmap the image with the original extension preserved.
+ * Keeps a SAF document open and hands its descriptor to the native runtime. The path is a
+ * synthetic display path (carrying the original extension) because Android's scoped storage
+ * rejects reopening document descriptors through /proc/self/fd symlinks.
  */
 final class SafFile implements AutoCloseable {
     private static final AtomicInteger sCounter = new AtomicInteger();
 
     final String path;
+    final int fd;
     private final ParcelFileDescriptor pfd;
-    private final File link;
     private boolean closed;
 
-    private SafFile(String path, ParcelFileDescriptor pfd, File link) {
+    private SafFile(String path, ParcelFileDescriptor pfd, int fd) {
         this.path = path;
         this.pfd = pfd;
-        this.link = link;
+        this.fd = fd;
     }
 
     static SafFile open(Context context, Uri uri, String displayName) throws IOException {
-        File dir = PspcEnv.contentDir(context);
-        dir.mkdirs();
         String name = sanitize(displayName);
         if (name.isEmpty()) name = "game.iso";
-        File link = new File(dir, "saf_" + sCounter.incrementAndGet() + "_" + name);
-        if (link.exists()) link.delete();
         ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(uri, "r");
         if (pfd == null) throw new IOException("Cannot open document");
-        try {
-            Os.symlink("/proc/self/fd/" + pfd.getFd(), link.getAbsolutePath());
-        } catch (Exception e) {
-            pfd.close();
-            throw new IOException("Cannot bridge document", e);
-        }
-        return new SafFile(link.getAbsolutePath(), pfd, link);
+        File dir = PspcEnv.contentDir(context);
+        dir.mkdirs();
+        File virtual = new File(dir,
+                "saf_" + android.os.Process.myPid() + "_" + sCounter.incrementAndGet() + "_" + name);
+        return new SafFile(virtual.getAbsolutePath(), pfd, pfd.getFd());
     }
 
     private static String sanitize(String name) {
@@ -61,7 +54,6 @@ final class SafFile implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
-        link.delete();
         try {
             pfd.close();
         } catch (IOException ignored) {

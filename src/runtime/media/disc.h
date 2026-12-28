@@ -13,6 +13,10 @@ class IsoFileSystem;
 namespace media {
 
 bool MountDisc(const std::string &hostPath);
+#ifndef _WIN32
+// Mount a disc image from an already-open file descriptor (Android SAF).
+bool MountDiscFd(int fd, const std::string &displayPath);
+#endif
 void UnmountDisc();
 // io::Init() clears mounts; call after it to mount the already-opened disc again.
 void RemountDiscIfAny();

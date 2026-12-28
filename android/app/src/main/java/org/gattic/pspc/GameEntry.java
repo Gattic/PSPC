@@ -21,13 +21,15 @@ public final class GameEntry {
         this.sourceName = null;
     }
 
-    public GameEntry(Uri uri, String title, long size) {
+    public GameEntry(Uri uri, String displayName, long size) {
         this.path = null;
         this.uri = uri;
-        this.title = title == null ? "" : title;
+        String name = displayName == null ? "" : displayName;
+        this.sourceName = name;
+        int dot = name.lastIndexOf('.');
+        this.title = dot > 0 ? name.substring(0, dot) : name;
         this.id = "";
         this.size = size;
-        this.sourceName = title;
     }
 
     public String key() {

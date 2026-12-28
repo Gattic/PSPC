@@ -186,9 +186,7 @@ public class MainActivity extends Activity {
                 if (!allowed) continue;
                 if (depth > 0 && (lower.endsWith(".prx") || lower.endsWith(".elf"))) continue;
                 Uri doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, id);
-                int dot = name.lastIndexOf('.');
-                String title = dot > 0 ? name.substring(0, dot) : name;
-                out.add(new GameEntry(doc, title, size));
+                out.add(new GameEntry(doc, name, size));
             }
         } catch (SecurityException ignored) {
         }

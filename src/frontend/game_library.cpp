@@ -25,17 +25,16 @@ bool IsDisc(const fs::path &path) {
 	return ext == ".iso" || ext == ".cso" || ext == ".zso" || ext == ".dax";
 }
 
-bool DescribeGame(const fs::path &path, GameInfo &game) {
+bool DescribeGame(std::unique_ptr<vfs::ByteSource> source, const fs::path &displayPath, GameInfo &game) {
 	game = {};
-	game.path = path;
-	game.title = PathToUtf8(path.stem());
-	std::error_code ec;
-	game.size = fs::file_size(path, ec);
-	if (ec) return false;
-	std::string ext = ToLower(path.extension().string());
-	if (IsDisc(path)) {
+	game.path = displayPath;
+	game.title = PathToUtf8(displayPath.stem());
+	if (!source) return false;
+	game.size = source->Size();
+	std::string ext = ToLower(displayPath.extension().string());
+	if (IsDisc(displayPath)) {
 		std::string error;
-		auto device = vfs::OpenBlockDevice(path, &error);
+		auto device = vfs::OpenBlockDevice(std::move(source), &error);
 		if (!device) return false;
 		vfs::IsoFileSystem iso(std::shared_ptr<vfs::BlockDevice>(std::move(device)));
 		if (!iso.IsValid()) return false;
@@ -46,13 +45,19 @@ bool DescribeGame(const fs::path &path, GameInfo &game) {
 	}
 	if (ext == ".pbp") {
 		vfs::PbpFile pbp;
-		if (!pbp.Open(path)) return false;
+		if (!pbp.Open(std::move(source))) return false;
 		std::vector<u8> sfo;
 		if (GetPbpMetadata(pbp, vfs::PbpSection::ParamSfo, sfo)) ReadSfo(sfo, game);
 		GetPbpMetadata(pbp, vfs::PbpSection::Icon0Png, game.icon);
 		return true;
 	}
 	return ext == ".prx" || ext == ".elf";
+}
+
+bool DescribeGame(const fs::path &path, GameInfo &game) {
+	std::error_code ec;
+	if (!fs::is_regular_file(path, ec)) return false;
+	return DescribeGame(vfs::OpenFileSource(path), path, game);
 }
 
 std::vector<u8> ReadPic1(const fs::path &path) {

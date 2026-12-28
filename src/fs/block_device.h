@@ -25,6 +25,11 @@ public:
 
 // Opens a host file read-only (shared with other readers and writers). Null on failure.
 std::unique_ptr<ByteSource> OpenFileSource(const std::filesystem::path &path);
+#ifndef _WIN32
+// Opens a random-access source over an open file descriptor (duplicated; the caller keeps its own).
+// Used by Android SAF documents, whose descriptors cannot be reopened through procfs paths.
+std::unique_ptr<ByteSource> OpenFileSource(int fd);
+#endif
 std::unique_ptr<ByteSource> MakeMemorySource(std::vector<u8> data);
 
 enum class ImageFormat {

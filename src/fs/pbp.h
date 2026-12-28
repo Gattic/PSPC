@@ -33,6 +33,7 @@ public:
 	// Reads the header; sections are read on demand (DATA.PSAR can be most of a PSN game).
 	bool Open(const std::filesystem::path &path);
 	bool Open(std::vector<u8> bytes);
+	bool Open(std::unique_ptr<ByteSource> source);
 	bool Open(const u8 *data, size_t size) { return Open(std::vector<u8>(data, data + size)); }
 	void Close();
 	bool IsOpen() const { return source_ != nullptr; }

@@ -10,6 +10,7 @@ namespace runtime {
 
 struct Options {
 	std::string file;          // host path of the executable / PBP / ISO (empty with vsh)
+	int bootFd = -1;           // Android SAF: open descriptor supplying the boot file (file names it)
 	bool vsh = false;          // boot the firmware's XMB (flash0:/vsh/module) instead of a game
 	bool returnToVsh = false;  // a game launched from the XMB: its exit restarts the XMB
 	bool recovery = false;     // with vsh: M33's recovery menu instead of the XMB (R held at boot)

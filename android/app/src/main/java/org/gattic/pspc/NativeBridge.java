@@ -26,13 +26,17 @@ public final class NativeBridge {
 
     public static native GameEntry nativeDescribeGame(String path);
 
+    public static native GameEntry nativeDescribeGameFd(int fd, String displayName);
+
     public static native byte[] nativeReadIcon(String path);
+
+    public static native byte[] nativeReadIconFd(int fd, String displayName);
 
     public static native int nativeStart(
             String file, String memstick, String flash0, String flash1, String host0,
             String dataDir, String cacheDir, String decryptTool, String adhocServer,
             String npServer, String npOnlineId, String npToken, int volume, boolean network,
-            int firmwareVersion);
+            int firmwareVersion, int fileFd);
 
     public static native void nativeStop();
 
@@ -45,4 +49,6 @@ public final class NativeBridge {
     public static native void nativeSetInput(int buttons, int lx, int ly);
 
     public static native void nativeSetVolume(int volume);
+
+    public static native void nativeRequestScreenshot();
 }

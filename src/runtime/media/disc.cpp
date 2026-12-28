@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "common/log.h"
+#include "fs/block_device.h"
 #include "fs/vfs.h"
 #include "runtime/io/io.h"
 
@@ -21,23 +22,16 @@ std::string g_discId;
 std::string g_discPath;
 unsigned g_discType = 0x10;
 
-}  // namespace
-
-bool MountDisc(const std::string &hostPath) {
-	std::string err;
-	std::unique_ptr<vfs::BlockDevice> bd = vfs::OpenBlockDevice(std::filesystem::u8path(hostPath), &err);
-	if (!bd) {
-		LOGE("UMD", "%s: %s", hostPath.c_str(), err.c_str());
-		return false;
-	}
+bool InstallDisc(std::unique_ptr<vfs::BlockDevice> bd, const std::string &displayPath) {
+	if (!bd) return false;
 	auto iso = std::make_shared<vfs::IsoFileSystem>(std::shared_ptr<vfs::BlockDevice>(std::move(bd)));
 	if (!iso->IsValid()) {
-		LOGE("UMD", "%s: %s", hostPath.c_str(), iso->Error().c_str());
+		LOGE("UMD", "%s: %s", displayPath.c_str(), iso->Error().c_str());
 		return false;
 	}
 	g_iso = iso;
 	g_discId.clear();
-	g_discPath = hostPath;
+	g_discPath = displayPath;
 	g_discType = 0;
 	static const struct {
 		const char *dir;
@@ -67,6 +61,31 @@ bool MountDisc(const std::string &hostPath) {
 	umd::NotifyDiscChanged();
 	return true;
 }
+
+}  // namespace
+
+bool MountDisc(const std::string &hostPath) {
+	std::string err;
+	std::unique_ptr<vfs::BlockDevice> bd = vfs::OpenBlockDevice(std::filesystem::u8path(hostPath), &err);
+	if (!bd) {
+		LOGE("UMD", "%s: %s", hostPath.c_str(), err.c_str());
+		return false;
+	}
+	return InstallDisc(std::move(bd), hostPath);
+}
+
+#ifndef _WIN32
+bool MountDiscFd(int fd, const std::string &displayPath) {
+	std::string err;
+	auto source = vfs::OpenFileSource(fd);
+	auto bd = vfs::OpenBlockDevice(std::move(source), &err);
+	if (!bd) {
+		LOGE("UMD", "%s: %s", displayPath.c_str(), err.c_str());
+		return false;
+	}
+	return InstallDisc(std::move(bd), displayPath);
+}
+#endif
 
 void UnmountDisc() {
 	io::Unmount("disc0");

@@ -16,7 +16,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -41,6 +44,7 @@ std::vector<u32> g_frame;
 std::vector<u32> g_renderFrame;
 int g_frameW = 0, g_frameH = 0;
 std::atomic<bool> g_frameDirty{false};
+std::atomic<bool> g_screenshotRequested{false};
 
 struct RenderSync {
 	std::mutex mutex;
@@ -260,6 +264,60 @@ struct GlState {
 	}
 };
 
+void SaveScreenshot(int width, int height) {
+	if (width <= 0 || height <= 0) return;
+	std::vector<u8> rgba((size_t)width * (size_t)height * 4);
+	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+	const GLenum glError = glGetError();
+	size_t glNonZero = 0;
+	for (u8 v : rgba) glNonZero += v != 0;
+	size_t srcNonZero = 0;
+	for (u8 v : g_renderFrame) srcNonZero += v != 0;
+	LOGI("HOST", "Screenshot probe: gl=%dx%d nonzero=%zu/%zu err=0x%x source=%dx%d nonzero=%zu/%zu",
+	     width, height, glNonZero, rgba.size(), (unsigned)glError, g_frameW, g_frameH, srcNonZero, g_renderFrame.size());
+	std::filesystem::path dir = g_cfg.screenshotDir.empty() ? "/data/local/tmp" : g_cfg.screenshotDir;
+	std::error_code ec;
+	std::filesystem::create_directories(dir, ec);
+	const time_t now = time(nullptr);
+	tm local{};
+	localtime_r(&now, &local);
+	char stamp[32];
+	strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+	const std::string base = std::string(g_cfg.gameName.empty() ? "pspc" : g_cfg.gameName) + "_" + stamp;
+	std::filesystem::path file = dir / (base + ".bmp");
+	for (int n = 2; std::filesystem::exists(file, ec); n++) file = dir / (base + "_" + std::to_string(n) + ".bmp");
+	const int rowBytes = (width * 3 + 3) & ~3;
+	std::vector<u8> bmp(54 + (size_t)rowBytes * (size_t)height, 0);
+	bmp[0] = 'B';
+	bmp[1] = 'M';
+	auto put32 = [&](size_t at, u32 v) { memcpy(&bmp[at], &v, 4); };
+	put32(2, (u32)bmp.size());
+	put32(10, 54);
+	put32(14, 40);
+	put32(18, (u32)width);
+	put32(22, (u32)height);
+	bmp[26] = 1;
+	bmp[28] = 24;
+	put32(34, (u32)(rowBytes * height));
+	for (int y = 0; y < height; y++) {
+		u8 *row = &bmp[54 + (size_t)y * (size_t)rowBytes];
+		const u8 *src = &rgba[(size_t)y * (size_t)width * 4];
+		for (int x = 0; x < width; x++) {
+			row[x * 3 + 0] = src[x * 4 + 2];
+			row[x * 3 + 1] = src[x * 4 + 1];
+			row[x * 3 + 2] = src[x * 4 + 0];
+		}
+	}
+	FILE *f = fopen(file.c_str(), "wb");
+	if (f) {
+		fwrite(bmp.data(), 1, bmp.size(), f);
+		fclose(f);
+		LOGI("HOST", "Screenshot saved to %s", file.c_str());
+	} else {
+		LOGW("HOST", "Cannot write screenshot %s", file.c_str());
+	}
+}
+
 void RendererThread() {
 	GlState g;
 	for (;;) {
@@ -337,6 +395,7 @@ void RendererThread() {
 		glEnableVertexAttribArray(0);
 		glEnableVertexAttribArray(1);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		if (g_screenshotRequested.exchange(false)) SaveScreenshot(width, height);
 		eglSwapBuffers(g.display, g.surface);
 	}
 	g.Destroy();
@@ -513,5 +572,7 @@ void SetInput(u32 buttons, int lx, int ly) {
 }
 
 void SetVolumeLive(int volume) { host::g_volume.store(std::clamp(volume, 0, 100)); }
+
+void RequestScreenshot() { host::g_screenshotRequested.store(true); }
 
 }  // namespace androidhost

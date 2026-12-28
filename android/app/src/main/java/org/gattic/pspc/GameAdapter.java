@@ -3,6 +3,7 @@ package org.gattic.pspc;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.util.Log;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.LayoutInflater;
@@ -110,12 +111,12 @@ final class GameAdapter extends BaseAdapter {
             try {
                 if (entry.uri != null) {
                     try (SafFile link = SafFile.open(context, entry.uri, entry.sourceName)) {
-                        GameEntry described = NativeBridge.nativeDescribeGame(link.path);
+                        GameEntry described = NativeBridge.nativeDescribeGameFd(link.fd, entry.sourceName);
                         if (described != null) {
                             if (described.title != null && !described.title.isEmpty()) entry.title = described.title;
                             if (described.id != null && !described.id.isEmpty()) entry.id = described.id;
                         }
-                        byte[] bytes = NativeBridge.nativeReadIcon(link.path);
+                        byte[] bytes = NativeBridge.nativeReadIconFd(link.fd, entry.sourceName);
                         if (bytes != null && bytes.length > 0)
                             bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                     }
@@ -124,7 +125,8 @@ final class GameAdapter extends BaseAdapter {
                     if (bytes != null && bytes.length > 0)
                         bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w("PSPC", "Game metadata load failed: " + entry.sourceName, e);
             }
             final Bitmap result = bitmap;
             main.post(() -> {

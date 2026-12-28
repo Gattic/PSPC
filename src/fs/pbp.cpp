@@ -24,6 +24,12 @@ bool PbpFile::Open(std::vector<u8> bytes) {
 	return Init();
 }
 
+bool PbpFile::Open(std::unique_ptr<ByteSource> source) {
+	Close();
+	source_ = std::move(source);
+	return Init();
+}
+
 void PbpFile::Close() {
 	source_.reset();
 	fileSize_ = 0;

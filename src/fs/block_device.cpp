@@ -10,6 +10,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "common/log.h"
@@ -452,6 +454,29 @@ std::unique_ptr<ByteSource> OpenFileSource(const std::filesystem::path &path) {
 	return std::make_unique<FileSource>(f, (u64)size);
 #endif
 }
+
+#ifndef _WIN32
+std::unique_ptr<ByteSource> OpenFileSource(int fd) {
+	if (fd < 0) return nullptr;
+	int copy = dup(fd);
+	if (copy < 0) return nullptr;
+	FILE *f = fdopen(copy, "rb");
+	if (!f) {
+		close(copy);
+		return nullptr;
+	}
+	if (fseeko(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		return nullptr;
+	}
+	off_t size = ftello(f);
+	if (size < 0) {
+		fclose(f);
+		return nullptr;
+	}
+	return std::make_unique<FileSource>(f, (u64)size);
+}
+#endif
 
 std::unique_ptr<ByteSource> MakeMemorySource(std::vector<u8> data) {
 	return std::make_unique<MemorySource>(std::move(data));

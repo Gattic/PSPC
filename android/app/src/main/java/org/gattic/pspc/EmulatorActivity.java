@@ -73,6 +73,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                 }
                 finish();
             }
+            // The runtime keeps global emulation state for one boot. The emulator activity owns a
+            // private process, so retiring it after a game guarantees a clean runtime next launch.
+            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
         }
     };
 
@@ -137,6 +140,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         started = true;
         String filePath;
         String name;
+        int fileFd = -1;
         try {
             String direct = getIntent().getStringExtra(EXTRA_PATH);
             if (direct != null && !direct.isEmpty()) {
@@ -149,11 +153,13 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                 if (name == null || name.isEmpty()) name = "game.iso";
                 link = SafFile.open(this, Uri.parse(uriText), name);
                 filePath = link.path;
+                fileFd = link.fd;
             }
         } catch (Exception e) {
             Toast.makeText(this, "Cannot open game: " + e.getMessage(), Toast.LENGTH_LONG).show();
             cleanupAfterStop();
             finish();
+            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
             return;
         }
         File parent = new File(filePath).getParentFile();
@@ -174,12 +180,13 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         String npId = PspcEnv.npOnlineId(this);
         String npToken = PspcEnv.prefs(this).getString("np_token", "");
         int rc = NativeBridge.nativeStart(filePath, memstick, flash0, flash1, host0, dataDir, cacheDir,
-                decryptTool, adhoc, npServer, npId, npToken, volume, network, firmware);
+                decryptTool, adhoc, npServer, npId, npToken, volume, network, firmware, fileFd);
         if (rc != 0) {
             Toast.makeText(this, rc == -1 ? "A game is already running" : "Cannot start PSPC runtime ("
                     + rc + ")", Toast.LENGTH_LONG).show();
             cleanupAfterStop();
             finish();
+            handler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 200);
             return;
         }
         touchButtons = 0;
@@ -230,6 +237,10 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_F12 && event.getAction() == KeyEvent.ACTION_DOWN) {
+            NativeBridge.nativeRequestScreenshot();
+            return true;
+        }
         int mapped = buttonForKeyCode(event.getKeyCode());
         if (mapped != 0) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) pressedKeys.add(event.getKeyCode());

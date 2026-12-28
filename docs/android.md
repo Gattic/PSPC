@@ -44,14 +44,19 @@ into the app-private data directory on first start.
 - **Game library.** Put games in the app's external Games folder
   (`Android/data/org.gattic.pspc/files/Games`) or tap **Add folder** and choose a folder through
   the Storage Access Framework. The library scans ISO, CSO, ZSO, DAX, JSO, PBP, PRX and ELF files
-  up to three folders deep and reads PBP/ISO titles, IDs and icons. SAF documents are exposed to
-  the native runtime through a short-lived `/proc/self/fd` symlink, keeping seek and mmap working.
+  up to three folders deep and reads PBP/ISO titles, IDs and icons. SAF documents stay open for
+  the library or the running game; their descriptors are duplicated into fd-backed random-access
+  sources in the native runtime (`vfs::OpenFileSource(int)`, `media::MountDiscFd`). This keeps
+  seeking and ISO/PBP reading working under scoped storage without copying large images or
+  reopening provider files through `/proc/self/fd` paths.
 - **Playing.** Tapping a game opens the emulator screen in landscape with immersive system bars.
   Touch controls are drawn over the framebuffer: D-pad, analog nub, L/R, face buttons and
   SELECT/START. A connected gamepad is also mapped (D-pad, left/right stick, A/B/X/Y, shoulders,
   triggers, Start/Select, and Mode as HOME).
 - **Quitting.** Back opens a confirmation dialog. Confirming stops the guest scheduler cleanly
-  and returns to the library; leaving the activity also stops the running game.
+  and returns to the library; leaving the activity also stops the running game. The emulator runs
+  in a private `:emulator` process that is retired after a game stops, so every launch starts
+  with fresh runtime/HLE state while the library process stays alive.
 - **Settings.** Volume, touch-control visibility, networking, ad hoc server, reported firmware
   version, and optional PSPC Network server/ID fields are stored in app preferences.
 
@@ -83,21 +88,31 @@ into the app-private data directory on first start.
 - Plugin and desktop-launcher parity features (SEPlugins selection UI, server management, etc.)
   are not exposed on Android.
 - Only `arm64-v8a` and `x86_64` are built.
+- Without a hardware GE renderer, 3D-heavy games spend most of their time in the portable
+  software rasterizer; on the unaccelerated x86_64 emulator this is far slower than real time.
 
 ## Verification
 
-The debug APK was built for both ABIs and installed on an API 35 x86_64 emulator. Verified on
-device:
+The debug and release APKs were built for both ABIs and installed on an API 35 x86_64 emulator.
+Verified on device:
 
-- cold start, bundled asset extraction and library scanning of a synthetic PBP (title, ID and
-  size shown);
-- launching a synthetic guest ELF PBP: runtime boot, guest thread fiber switching, EGL
-  presentation and AAudio output remained alive without crashes;
-- clean stop via the Back/Quit dialog: the scheduler reported `Exited with code 0` and returned
-  to the library;
+- cold start, bundled asset extraction and library scanning of the synthetic PBP and of a real
+  UMD game image (`Syphon Filter: Combat Ops`, `NPUG80114`);
+- SAF folder picker persistence and scanning: chosen-folder PBP and ISO entries resolve titles,
+  IDs and sizes through the fd bridge, and both launch from their SAF descriptors;
+- real-game boot: the UMD game loaded its executable and rendered the SCE/copyright 3D globe
+  through EGL/GLES2 with the aspect-preserved 480x272 framebuffer, while the AAudio stream
+  opened, started and consumed mixer frames;
+- touch controls and gamepad/key mapping: a touch press on ✕ reached the runtime as `0x4000`
+  and a Start key press as `0x0008`;
+- clean stop via Back/Quit and activity exit: the scheduler reported `Exited with code 0`, the
+  `:emulator` process retired, and the library process returned normally so the next launch got
+  a fresh runtime;
+- launching the synthetic guest ELF PBP from both direct storage and SAF: runtime boot, guest
+  thread fiber switching, EGL presentation and AAudio output remained alive without crashes;
 - `libpspc_decrypt.so` extracted with execute permission and ran `pspc-decrypt version` as the
   app UID.
 
-On the desktop Linux build, the portable FP/CMake changes were regression-checked with the
-fixture-free CMake build and CTest suite after the AOT SDK header install was updated for
-`common/fp_control.h`.
+On the desktop Linux build, the fixture-free CMake build and CTest suite passed (40/40 tests,
+with `pspc_decrypt_tests` excluded because it requires external M33 fixtures, and the Android
+SDK's Ninja on `PATH` for the AOT pipeline tests).

@@ -24,6 +24,7 @@
             android:name=".EmulatorActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
+            android:process=":emulator"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/EmulatorTheme" />
     </application>

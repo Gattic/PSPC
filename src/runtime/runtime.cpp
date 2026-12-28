@@ -176,7 +176,13 @@ bool PrepareBoot(const Options &o, BootTarget &bt) {
 	fs::path file = fs::u8path(o.file);
 	std::string ext = ToLower(file.extension().string());
 	if (ext == ".iso" || ext == ".cso" || ext == ".zso" || ext == ".dax" || ext == ".jso") {
-		if (!media::MountDisc(PathToUtf8(file))) {
+#ifndef _WIN32
+		const bool mounted = o.bootFd >= 0 ? media::MountDiscFd(o.bootFd, PathToUtf8(file))
+		                                    : media::MountDisc(PathToUtf8(file));
+#else
+		const bool mounted = media::MountDisc(PathToUtf8(file));
+#endif
+		if (!mounted) {
 			LOGE("BOOT", "Cannot open disc image %s", o.file.c_str());
 			return false;
 		}
@@ -195,7 +201,11 @@ bool PrepareBoot(const Options &o, BootTarget &bt) {
 	}
 	// A PBP: only DATA.PSP and PARAM.SFO are read (DATA.PSAR can be most of a PSN game).
 	u8 pbp[40];
-	auto src = vfs::OpenFileSource(file);
+#ifndef _WIN32
+	std::unique_ptr<vfs::ByteSource> src = o.bootFd >= 0 ? vfs::OpenFileSource(o.bootFd) : vfs::OpenFileSource(file);
+#else
+	std::unique_ptr<vfs::ByteSource> src = vfs::OpenFileSource(file);
+#endif
 	if (src && src->Size() >= sizeof(pbp) && src->ReadAt(0, pbp, sizeof(pbp)) == sizeof(pbp) && memcmp(pbp, "\0PBP", 4) == 0) {
 		const u64 size = src->Size();
 		const u64 dataPsp = Rd32(&pbp[8 + 6 * 4]), dataPsar = Rd32(&pbp[8 + 7 * 4]);
@@ -219,7 +229,17 @@ bool PrepareBoot(const Options &o, BootTarget &bt) {
 		return true;
 	}
 	std::vector<u8> data;
-	if (!ReadWholeFile(file, data)) {
+	bool readOk = false;
+	if (src) {
+		const u64 size = src->Size();
+		if (size <= (u64)SIZE_MAX / 2) {
+			data.resize((size_t)size);
+			readOk = size == 0 || src->ReadAt(0, data.data(), data.size()) == data.size();
+		}
+	} else {
+		readOk = ReadWholeFile(file, data);
+	}
+	if (!readOk) {
 		LOGE("BOOT", "Cannot read %s", o.file.c_str());
 		return false;
 	}
