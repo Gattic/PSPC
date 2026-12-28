@@ -39,6 +39,31 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def add_build_tool_path(build_dir):
+    """Make the Ninja/CMake used to configure this build available to child processes.
+
+    CTest may run with a minimal PATH even when the build was configured with CMake and Ninja
+    from a toolchain directory that is not on that PATH.
+    """
+    cache = build_dir / 'CMakeCache.txt'
+    directories = []
+    if cache.is_file():
+        for line in cache.read_text(encoding='utf-8', errors='replace').splitlines():
+            for prefix in ('CMAKE_MAKE_PROGRAM:FILEPATH=', 'CMAKE_COMMAND:INTERNAL='):
+                if line.startswith(prefix):
+                    tool = Path(line[len(prefix):])
+                    if tool.is_file():
+                        directory = str(tool.parent)
+                        if directory not in directories:
+                            directories.append(directory)
+    path = os.environ.get('PATH', '')
+    existing = set(path.split(os.pathsep)) if path else set()
+    additions = [directory for directory in directories if directory not in existing]
+    if additions:
+        os.environ['PATH'] = os.pathsep.join(additions + ([path] if path else []))
+        print('Using build tools from CMake cache: ' + ', '.join(additions), flush=True)
+
+
 def run(command, cwd, env, success=True):
     command = [str(arg) for arg in command]
     print('+', shlex.join(command), flush=True)
@@ -276,6 +301,7 @@ def main():
     mode.add_argument('--installed', action='store_true', help='exercise the CMake-installed Linux AOT SDK')
     args = parser.parse_args()
     build_dir = args.build_dir.resolve()
+    add_build_tool_path(build_dir)
     check = check_install if args.installed else check_runtime if args.runtime else check_pipeline
     # Installed-layout verification lives outside the source and build directories.
     with tempfile.TemporaryDirectory(prefix='aot pipeline ', dir=None if args.installed else build_dir / 'tests') as temporary:
