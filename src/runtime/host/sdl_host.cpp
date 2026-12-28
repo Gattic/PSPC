@@ -55,6 +55,8 @@ enum class StickMode { Both, Left, Right, None };
 std::atomic<StickMode> g_stickMode{StickMode::Both};
 SDL_AudioDeviceID g_audio = 0;
 std::atomic<int> g_volume{100};
+std::mutex g_onQuitMutex;
+std::function<void()> g_onQuit;
 
 // Bindings resolved from the Config, one per settings::kControls entry (host thread only).
 struct Binding {
@@ -158,6 +160,10 @@ bool IsHeadless() { return g_headless; }
 int Run(const Config &cfg, const std::function<int()> &emulation, const std::function<void()> &onQuit) {
 	g_headless = cfg.headless;
 	g_cfg = cfg;
+	{
+		std::lock_guard<std::mutex> lock(g_onQuitMutex);
+		g_onQuit = onQuit;
+	}
 	if (cfg.headless) return emulation();
 
 #ifdef _WIN32
@@ -166,7 +172,12 @@ int Run(const Config &cfg, const std::function<int()> &emulation, const std::fun
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
 		LOGE("HOST", "SDL_Init failed: %s; running headless", SDL_GetError());
 		g_headless = true;
-		return emulation();
+		int r = emulation();
+		{
+			std::lock_guard<std::mutex> lock(g_onQuitMutex);
+			g_onQuit = nullptr;
+		}
+		return r;
 	}
 	ResolveBindings(cfg);
 	g_volume = std::clamp(cfg.volume, 0, 100);
@@ -378,8 +389,23 @@ int Run(const Config &cfg, const std::function<int()> &emulation, const std::fun
 	g_fitScale = 0;
 	SDL_DestroyWindow(win);
 	SDL_Quit();
+	{
+		std::lock_guard<std::mutex> lock(g_onQuitMutex);
+		g_onQuit = nullptr;
+	}
 	return result;
 }
+
+void RequestQuit() {
+	std::function<void()> fn;
+	{
+		std::lock_guard<std::mutex> lock(g_onQuitMutex);
+		fn = g_onQuit;
+	}
+	if (fn) fn();
+}
+
+void SetVolume(int volume) { g_volume = std::clamp(volume, 0, 100); }
 
 void PresentFrame(const u32 *rgba, int width, int height, int stride) {
 	if (g_headless) return;

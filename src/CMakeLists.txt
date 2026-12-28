@@ -13,6 +13,13 @@ add_library(pspc_common STATIC
 	common/settings.cpp
 	common/sha1.cpp
 )
+if(ANDROID)
+	if(ANDROID_ABI STREQUAL "arm64-v8a")
+		target_sources(pspc_common PRIVATE android/fiber_switch_arm64.S)
+	elseif(ANDROID_ABI STREQUAL "x86_64")
+		target_sources(pspc_common PRIVATE android/fiber_switch_x86_64.S)
+	endif()
+endif()
 target_include_directories(pspc_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pspc_common PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
@@ -46,7 +53,10 @@ target_include_directories(pspc_sem PUBLIC ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(pspc_sem PUBLIC pspc_common)
 
 # Each component directory owns its CMakeLists.txt; order matters only for dependencies.
-set(PSPC_COMPONENTS fs loader recomp)
+set(PSPC_COMPONENTS fs loader)
+if(NOT ANDROID)
+	list(APPEND PSPC_COMPONENTS recomp)
+endif()
 if(PSPC_BUILD_RUNTIME)
 	list(APPEND PSPC_COMPONENTS gpu audio media net runtime)
 endif()
@@ -57,8 +67,10 @@ foreach(component ${PSPC_COMPONENTS})
 endforeach()
 
 # Disc extraction is needed by the AOT SDK even in a tools-only build.
-add_executable(pspc-iso frontend/iso_tool.cpp)
-target_link_libraries(pspc-iso PRIVATE pspc_fs pspc_common)
+if(NOT ANDROID)
+	add_executable(pspc-iso frontend/iso_tool.cpp)
+	target_link_libraries(pspc-iso PRIVATE pspc_fs pspc_common)
+endif()
 
 add_library(pspc_game_library STATIC frontend/game_library.cpp frontend/native_cache.cpp)
 target_link_libraries(pspc_game_library PUBLIC pspc_fs)

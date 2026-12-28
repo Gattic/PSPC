@@ -1,14 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 # The release version: the installer (tools/make_installer.py), the launcher and pspc --version show it.
 project(PSPC VERSION 0.1.2 LANGUAGES C CXX)
+if(ANDROID)
+	enable_language(ASM)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	message(FATAL_ERROR "Supported hosts: Windows and Linux")
+if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+	message(FATAL_ERROR "Supported hosts: Windows, Linux and Android")
 endif()
 find_package(Threads REQUIRED)
 if(NOT MSVC)
@@ -42,7 +45,7 @@ if(MSVC)
 endif()
 
 add_subdirectory(src)
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt AND NOT ANDROID)
 	add_subdirectory(tools)
 endif()
 
@@ -78,7 +81,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	endif()
 endif()
 
-if(PSPC_BUILD_TESTS)
+if(PSPC_BUILD_TESTS AND NOT ANDROID)
 	enable_testing()
 	add_subdirectory(tests)
+endif()
+
+if(ANDROID)
+	add_subdirectory(android/native)
+	# pspc-decrypt stays a separate executable (GPL-3.0-or-later, libkirk); the runtime runs it as a
+	# subprocess for KIRK and encrypted executables rather than linking it.
+	set(PSPC_BUILD_TESTS OFF)
+	add_subdirectory(tools/pspc-decrypt)
 endif()

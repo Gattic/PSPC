@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// JNI bridge for the PSPC Android app: library inspection, emulator lifecycle, surface/input
+// handoff and runtime options. Java owns the UI and storage permissions; the runtime receives
+// plain filesystem paths (SAF content is exposed through a short-lived /proc/self/fd symlink).
+#include <android/native_window_jni.h>
+#include <jni.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "common/app_paths.h"
+#include "common/fileutil.h"
+#include "common/log.h"
+#include "frontend/game_library.h"
+#include "runtime/host/android_host.h"
+#include "runtime/host/host.h"
+#include "runtime/runtime.h"
+
+namespace {
+
+std::mutex g_runMutex;
+std::condition_variable g_runCv;
+bool g_runActive = false;
+std::atomic<bool> g_emulationRunning{false};
+std::atomic<int> g_exitCode{0};
+std::atomic<bool> g_initialized{false};
+
+std::string ToString(JNIEnv *env, jstring value) {
+	if (!value) return {};
+	const char *utf = env->GetStringUTFChars(value, nullptr);
+	if (!utf) return {};
+	std::string out(utf);
+	env->ReleaseStringUTFChars(value, utf);
+	return out;
+}
+
+jstring NewString(JNIEnv *env, const std::string &value) {
+	return env->NewStringUTF(value.c_str());
+}
+
+jobject MakeEntry(JNIEnv *env, const frontend::GameInfo &game) {
+	jclass cls = env->FindClass("org/gattic/pspc/GameEntry");
+	if (!cls) return nullptr;
+	jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V");
+	if (!ctor) {
+		env->DeleteLocalRef(cls);
+		return nullptr;
+	}
+	jstring path = NewString(env, PathToUtf8(game.path));
+	jstring title = NewString(env, game.title);
+	jstring id = NewString(env, game.id);
+	jobject obj = env->NewObject(cls, ctor, path, title, id, (jlong)game.size);
+	env->DeleteLocalRef(path);
+	env->DeleteLocalRef(title);
+	env->DeleteLocalRef(id);
+	env->DeleteLocalRef(cls);
+	return obj;
+}
+
+void RunGame(std::string file, std::string memstick, std::string flash0, std::string flash1, std::string host0,
+             std::string dataDir, std::string cacheDir, std::string decryptTool, std::string adhocServer,
+             std::string npServer, std::string npOnlineId, std::string npToken, int volume, bool network,
+             u32 firmwareVersion) {
+	auto setDone = []() {
+		g_emulationRunning.store(false);
+		std::lock_guard<std::mutex> lock(g_runMutex);
+		g_runActive = false;
+		g_runCv.notify_all();
+	};
+	logging::Init(LogLevel::Info, nullptr);
+	runtime::Options base;
+	base.file = file;
+	base.headless = false;
+	base.aot = false;  // Android builds run interpreted; native modules need the host compiler.
+	base.renderer = "software";
+	base.memstickDir = memstick;
+	base.flash0Dir = flash0;
+	base.flash1Dir = flash1;
+	base.host0Dir = host0;
+	base.aotDir = cacheDir + "/aot";
+	base.decryptCacheDir = cacheDir + "/decrypted";
+	base.dataDir = dataDir;
+	base.decryptTool = decryptTool;
+	base.screenshotDir = dataDir + "/screenshots";
+	base.plugins = true;
+	base.pluginsDir.clear();
+	base.network = network;
+	base.adhocServer = adhocServer.empty() ? "localhost" : adhocServer;
+	base.npServer = npServer;
+	base.npOnlineId = npOnlineId;
+	base.npToken = npToken;
+	base.volume = volume;
+	base.firmwareVersion = firmwareVersion;
+	base.windowScale = 2;
+	base.vsync = true;
+	base.fullscreen = true;
+
+	runtime::Options opts = base;
+	int rc = 0;
+	for (int restart = 0; restart < 8; ++restart) {
+		rc = runtime::Run(opts);
+		std::string next, bootPath, argsFile;
+		bool m33 = runtime::TakeRelaunch(next);
+		bool loadExec = !m33 && runtime::TakeLoadExecRelaunch(bootPath, argsFile);
+		bool toVsh = !m33 && !loadExec && runtime::TakeExitToVsh() && opts.returnToVsh;
+		if (m33) {
+			opts.file = next;
+			opts.bootPath.clear();
+			opts.bootArgsFile.clear();
+			logging::Init(LogLevel::Info, nullptr);
+			continue;
+		}
+		if (loadExec) {
+			opts.bootPath = bootPath;
+			opts.bootArgsFile = argsFile;
+			logging::Init(LogLevel::Info, nullptr);
+			continue;
+		}
+		if (toVsh) break;  // the XMB is not booted by the Android launcher
+		break;
+	}
+	g_exitCode.store(rc);
+	setDone();
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeInit(JNIEnv *env, jclass, jstring root) {
+	const std::string dir = ToString(env, root);
+	apppaths::SetAndroidRoot(dir);
+	std::error_code ec;
+	std::filesystem::create_directories(dir + "/config", ec);
+	std::filesystem::create_directories(dir + "/data", ec);
+	std::filesystem::create_directories(dir + "/cache", ec);
+	std::filesystem::create_directories(dir + "/state", ec);
+	std::filesystem::create_directories(dir + "/data/ms0", ec);
+	std::filesystem::create_directories(dir + "/data/flash0", ec);
+	std::filesystem::create_directories(dir + "/data/flash1", ec);
+	std::filesystem::create_directories(dir + "/cache/aot", ec);
+	std::filesystem::create_directories(dir + "/cache/decrypted", ec);
+	std::filesystem::create_directories(dir + "/data/screenshots", ec);
+	logging::Init(LogLevel::Info, nullptr);
+	g_initialized.store(true);
+}
+
+JNIEXPORT jobjectArray JNICALL Java_org_gattic_pspc_NativeBridge_nativeScanGames(JNIEnv *env, jclass, jstring directory) {
+	if (!g_initialized.load()) return nullptr;
+	try {
+		const auto games = frontend::ScanGames(std::filesystem::u8path(ToString(env, directory)));
+		jclass cls = env->FindClass("org/gattic/pspc/GameEntry");
+		if (!cls) return nullptr;
+		jobjectArray result = env->NewObjectArray((jsize)games.size(), cls, nullptr);
+		for (size_t i = 0; i < games.size(); ++i) {
+			jobject entry = MakeEntry(env, games[i]);
+			if (entry) {
+				env->SetObjectArrayElement(result, (jsize)i, entry);
+				env->DeleteLocalRef(entry);
+			}
+		}
+		env->DeleteLocalRef(cls);
+		return result;
+	} catch (const std::exception &e) {
+		LOGE("ANDROID", "ScanGames(%s) failed: %s", ToString(env, directory).c_str(), e.what());
+		return nullptr;
+	}
+}
+
+JNIEXPORT jobject JNICALL Java_org_gattic_pspc_NativeBridge_nativeDescribeGame(JNIEnv *env, jclass, jstring path) {
+	if (!g_initialized.load()) return nullptr;
+	frontend::GameInfo game;
+	try {
+		if (!frontend::DescribeGame(std::filesystem::u8path(ToString(env, path)), game)) return nullptr;
+	} catch (const std::exception &e) {
+		LOGE("ANDROID", "DescribeGame failed: %s", e.what());
+		return nullptr;
+	}
+	return MakeEntry(env, game);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_org_gattic_pspc_NativeBridge_nativeReadIcon(JNIEnv *env, jclass, jstring path) {
+	std::vector<u8> icon;
+	if (g_initialized.load()) {
+		frontend::GameInfo game;
+		try {
+			if (frontend::DescribeGame(std::filesystem::u8path(ToString(env, path)), game)) icon = std::move(game.icon);
+		} catch (const std::exception &e) {
+			LOGE("ANDROID", "ReadIcon failed: %s", e.what());
+		}
+	}
+	jbyteArray result = env->NewByteArray((jsize)icon.size());
+	if (result && !icon.empty()) env->SetByteArrayRegion(result, 0, (jsize)icon.size(), (const jbyte *)icon.data());
+	return result;
+}
+
+JNIEXPORT jint JNICALL Java_org_gattic_pspc_NativeBridge_nativeStart(
+	JNIEnv *env, jclass, jstring file, jstring memstick, jstring flash0, jstring flash1, jstring host0,
+	jstring dataDir, jstring cacheDir, jstring decryptTool, jstring adhocServer, jstring npServer,
+	jstring npOnlineId, jstring npToken, jint volume, jboolean network, jint firmwareVersion) {
+	if (!g_initialized.load()) return -2;
+	{
+		std::lock_guard<std::mutex> lock(g_runMutex);
+		if (g_runActive) return -1;
+		g_runActive = true;
+		g_emulationRunning.store(true);
+	}
+	g_exitCode.store(0);
+	// Clear any stale frame from an earlier run.
+	const std::string args[13] = {
+		ToString(env, file),       ToString(env, memstick),   ToString(env, flash0),      ToString(env, flash1),
+		ToString(env, host0),      ToString(env, dataDir),     ToString(env, cacheDir),    ToString(env, decryptTool),
+		ToString(env, adhocServer), ToString(env, npServer),   ToString(env, npOnlineId),  ToString(env, npToken),
+	};
+	std::thread(RunGame, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9],
+	            args[10], args[11], (int)volume, (bool)network, (u32)firmwareVersion)
+		.detach();
+	return 0;
+}
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeStop(JNIEnv *, jclass) { host::RequestQuit(); }
+
+JNIEXPORT jboolean JNICALL Java_org_gattic_pspc_NativeBridge_nativeIsRunning(JNIEnv *, jclass) {
+	return g_emulationRunning.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL Java_org_gattic_pspc_NativeBridge_nativeExitCode(JNIEnv *, jclass) {
+	return g_exitCode.load();
+}
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeSetSurface(JNIEnv *env, jclass, jobject surface) {
+	if (!surface) {
+		androidhost::SetWindow(nullptr);
+		return;
+	}
+	ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
+	// Ownership of the acquired window reference passes to the renderer.
+	androidhost::SetWindow(window);
+}
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeSetInput(JNIEnv *, jclass, jint buttons, jint lx,
+                                                                         jint ly) {
+	androidhost::SetInput((u32)buttons, (int)lx, (int)ly);
+}
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeSetVolume(JNIEnv *, jclass, jint volume) {
+	host::SetVolume((int)volume);
+}
+
+}  // extern "C"

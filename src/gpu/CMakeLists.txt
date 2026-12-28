@@ -19,4 +19,6 @@ if(MSVC)
 	target_compile_options(pspc_gpu PRIVATE $<$<CONFIG:RelWithDebInfo>:/O2 /Ob2>)
 endif()
 
-add_subdirectory(hw)
+if(NOT ANDROID)
+	add_subdirectory(hw)
+endif()

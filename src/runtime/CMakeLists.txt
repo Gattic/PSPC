@@ -1,4 +1,6 @@
-﻿if(WIN32)
+﻿if(ANDROID)
+	set(PSPC_HOST_SOURCE host/android_host.cpp)
+elseif(WIN32)
 	set(SDL2_ROOT ${CMAKE_SOURCE_DIR}/third_party/SDL2-2.32.10)
 	if(NOT EXISTS ${SDL2_ROOT}/lib/x64/SDL2.lib)
 		message(FATAL_ERROR "SDL2 not found in ${SDL2_ROOT}. Run: powershell -ExecutionPolicy Bypass -File tools\\fetch_deps.ps1")
@@ -8,10 +10,12 @@
 		IMPORTED_LOCATION ${SDL2_ROOT}/lib/x64/SDL2.dll
 		IMPORTED_IMPLIB ${SDL2_ROOT}/lib/x64/SDL2.lib
 		INTERFACE_INCLUDE_DIRECTORIES ${SDL2_ROOT}/include)
+	set(PSPC_HOST_SOURCE host/sdl_host.cpp)
 else()
 	find_package(SDL2 REQUIRED CONFIG)
 	find_package(PkgConfig REQUIRED)
 	pkg_check_modules(PSPC_FONTS REQUIRED IMPORTED_TARGET freetype2 fontconfig)
+	set(PSPC_HOST_SOURCE host/sdl_host.cpp)
 endif()
 
 file(GLOB PSPC_HLE_MODULES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hle/modules/*.cpp)
@@ -28,7 +32,7 @@ add_library(pspc_runtime STATIC
 	core/interp.cpp
 	core/memory.cpp
 	hle/hle.cpp
-	host/sdl_host.cpp
+	${PSPC_HOST_SOURCE}
 	io/guest_driver.cpp
 	io/io.cpp
 	media/disc.cpp
@@ -38,10 +42,14 @@ add_library(pspc_runtime STATIC
 	${PSPC_HLE_MODULES}
 )
 target_include_directories(pspc_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(pspc_runtime PUBLIC pspc_sem pspc_loader pspc_fs pspc_net pspc_common SDL2::SDL2)
-if(WIN32)
+target_link_libraries(pspc_runtime PUBLIC pspc_sem pspc_loader pspc_fs pspc_net pspc_common)
+if(ANDROID)
+	target_link_libraries(pspc_runtime PUBLIC android log EGL GLESv2 aaudio)
+elseif(WIN32)
+	target_link_libraries(pspc_runtime PUBLIC SDL2::SDL2)
 	target_link_libraries(pspc_runtime PRIVATE winmm)
 else()
+	target_link_libraries(pspc_runtime PUBLIC SDL2::SDL2)
 	target_link_libraries(pspc_runtime PRIVATE PkgConfig::PSPC_FONTS)
 endif()
 if(TARGET pspc_gpu)
@@ -64,6 +72,7 @@ file(WRITE ${CMAKE_BINARY_DIR}/generated/pspc_version.h.tmp
 	"#define PSPC_VERSION_MINOR ${PROJECT_VERSION_MINOR}\n#define PSPC_VERSION_PATCH ${PROJECT_VERSION_PATCH}\n")
 file(COPY_FILE ${CMAKE_BINARY_DIR}/generated/pspc_version.h.tmp ${CMAKE_BINARY_DIR}/generated/pspc_version.h ONLY_IF_DIFFERENT)
 
+if(NOT ANDROID)
 add_executable(pspc ${CMAKE_SOURCE_DIR}/src/frontend/main.cpp)
 target_link_libraries(pspc PRIVATE pspc_runtime)
 target_include_directories(pspc PRIVATE ${CMAKE_BINARY_DIR}/generated)
@@ -99,6 +108,7 @@ endif()
 target_link_libraries(pspc-launcher PRIVATE pspc_game_library)
 # PSPC_SEM_VERSION: the launcher tells current AOT DLLs from stale ones; pspc_version.h.
 target_include_directories(pspc-launcher PRIVATE ${CMAKE_BINARY_DIR}/generated)
+endif()  # NOT ANDROID
 
 # sceUtility dialogs (src/runtime/dialogs/).
 file(GLOB PSPC_DIALOG_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/dialogs/*.cpp)

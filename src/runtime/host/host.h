@@ -64,4 +64,9 @@ void SaveScreenshotIfRequested(const u32 *rgba, int width, int height);
 bool AudioSubmit(const s16 *samples, int frames, bool waitForSpace);
 int AudioQueuedFrames();
 
+// Android/application lifecycle: ask the emulation to stop (the Run onQuit callback).
+void RequestQuit();
+// Change the output volume (0-100) while a game is running.
+void SetVolume(int volume);
+
 }  // namespace host

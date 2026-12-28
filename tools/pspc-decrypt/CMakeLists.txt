@@ -64,6 +64,14 @@ target_link_libraries(pspc_decrypt_core PUBLIC pspc_decrypt_kirk)
 
 add_executable(pspc-decrypt src/main.cpp)
 target_link_libraries(pspc-decrypt PRIVATE pspc_decrypt_core)
+if(ANDROID)
+	# Gradle packages this standalone helper as libpspc_decrypt.so in each ABI's lib directory.
+	add_custom_command(TARGET pspc-decrypt POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E make_directory
+			"${CMAKE_SOURCE_DIR}/android/app/build/generated/pspcJniLibs/${ANDROID_ABI}"
+		COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:pspc-decrypt>"
+			"${CMAKE_SOURCE_DIR}/android/app/build/generated/pspcJniLibs/${ANDROID_ABI}/libpspc_decrypt.so")
+endif()
 
 if(PSPC_BUILD_TESTS)
 	# The root enables testing only after src/ and tools/ are added, so ctest run from the build
