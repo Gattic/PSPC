@@ -5,7 +5,10 @@
 // vsin/vcos/vasin, the dot product datapath, the random number generator and the half-float
 // conversions. Ported from Core/MIPS/MIPSVFPUUtils.cpp. Everything works on float bits, since the
 // VFPU's NaN (0x7F800001) is signaling and must not be quieted by a float round trip.
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #include <emmintrin.h>
+#define PSPC_VFPU_DOT_SSE2 1
+#endif
 
 #include <bit>
 #include <cstdlib>
@@ -849,6 +852,7 @@ static inline u32 DotFinish(int32_t val, u32 ehi) {
 }
 
 // The reference, four lanes at a time with SSE2 (PPSSPP vfpu_dot_sse2). Bit-exact with it.
+#if defined(PSPC_VFPU_DOT_SSE2)
 u32 DotBits(const u32 a[4], const u32 b[4]) {
 	const __m128i x = _mm_loadu_si128((const __m128i *)a);
 	const __m128i y = _mm_loadu_si128((const __m128i *)b);
@@ -895,6 +899,10 @@ u32 DotBits(const u32 a[4], const u32 b[4]) {
 	v = _mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(2, 3, 0, 1)));
 	return DotFinish(_mm_cvtsi128_si32(v), ehi);
 }
+#else
+// Non-x86 hosts use the bit-exact scalar datapath model (same result as the SSE2 version).
+u32 DotBits(const u32 a[4], const u32 b[4]) { return DotBitsReference(a, b); }
+#endif
 
 // ---- Random number generator (https://github.com/hrydgard/ppsspp/issues/16946) ----
 

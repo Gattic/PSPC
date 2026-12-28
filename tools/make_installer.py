@@ -364,6 +364,7 @@ def stage_aot(build_dir, stage, toolchain):
             copy(p, sdk / 'src' / 'allegrex' / p.name)
     copy(ROOT / 'src' / 'recomp' / 'codegen.cpp', sdk / 'src' / 'recomp' / 'codegen.cpp')
     copy(ROOT / 'src' / 'common' / 'common.h', sdk / 'src' / 'common' / 'common.h')
+    copy(ROOT / 'src' / 'common' / 'fp_control.h', sdk / 'src' / 'common' / 'fp_control.h')
     copy(pspc_build.SEM_HEADER, sdk / 'generated' / 'pspc_sem_version.h')
     (sdk / 'lib').mkdir(parents=True)
     pspc_build.TOOLCHAIN = sdk / 'toolchain'

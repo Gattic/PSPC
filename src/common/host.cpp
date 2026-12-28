@@ -14,7 +14,9 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/mman.h>
+#ifndef __ANDROID__
 #include <ucontext.h>
+#endif
 extern char **environ;
 #endif
 
@@ -158,7 +160,11 @@ bool StartProcess(const std::vector<std::string> &args, const fs::path &workingD
 	}
 	for (int fd : open)
 		if (fcntl(fd, F_GETFD) >= 0) posix_spawn_file_actions_addclose(&actions, fd);  // not the directory iterator's, closed by now
+#ifndef __ANDROID__
 	if (!workingDir.empty()) posix_spawn_file_actions_addchdir_np(&actions, workingDir.c_str());
+#else
+	(void)workingDir;  // bionic posix_spawn has no working-directory action
+#endif
 	pid_t pid;
 	const int error = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ);
 	posix_spawn_file_actions_destroy(&actions);
@@ -206,6 +212,86 @@ void *NewFiber(size_t size, void (*entry)(void *), void *arg) {
 void FreeFiber(void *f) { DeleteFiber(f); }
 void SwitchFiber(void *f) { SwitchToFiber(f); }
 void *CurrentFiber() { return GetCurrentFiber(); }
+#elif defined(__ANDROID__)
+// Bionic has no ucontext; save/restore the ABI's callee-saved registers with a small assembly
+// switch and carry the floating-point environment explicitly through fenv_t.
+#if defined(__aarch64__)
+struct alignas(16) FiberContext {
+	u64 x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30, sp;
+	u64 d8, d9, d10, d11, d12, d13, d14, d15;
+};
+#elif defined(__x86_64__)
+struct alignas(16) FiberContext {
+	u64 rbx, rbp, r12, r13, r14, r15, rsp, rip;
+};
+#else
+#error "PSPC fibers need arm64-v8a or x86_64 on Android"
+#endif
+extern "C" void PspcFiberSwitch(FiberContext *from, FiberContext *to);
+
+struct Fiber {
+	FiberContext context{};
+	fenv_t fp{};
+	void *mapping = nullptr;
+	size_t mappingSize = 0;
+	void (*entry)(void *) = nullptr;
+	void *arg = nullptr;
+};
+static thread_local Fiber mainFiber;
+static thread_local Fiber *current = nullptr;
+static void FiberEntry() {
+	current->entry(current->arg);
+	Fatal("Guest fiber returned to host");
+}
+void *EnterFibers() {
+	fegetenv(&mainFiber.fp);
+	current = &mainFiber;
+	return current;
+}
+void LeaveFibers() { current = nullptr; }
+void *NewFiber(size_t size, void (*entry)(void *), void *arg) {
+	auto *f = new Fiber;
+	size_t page = (size_t)sysconf(_SC_PAGESIZE);
+	size = (size + page - 1) / page * page;
+	f->mappingSize = size + 2 * page;
+	f->mapping = mmap(nullptr, f->mappingSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (f->mapping == MAP_FAILED) { delete f; return nullptr; }
+	void *stack = (char *)f->mapping + page;
+	if (mprotect(stack, size, PROT_READ | PROT_WRITE)) {
+		munmap(f->mapping, f->mappingSize); delete f; return nullptr;
+	}
+	f->entry = entry;
+	f->arg = arg;
+	fegetenv(&f->fp);
+#if defined(__aarch64__)
+	const uintptr_t top = ((uintptr_t)stack + size) & ~(uintptr_t)15;
+	f->context.sp = (u64)top;
+	f->context.x30 = (u64)(uintptr_t)&FiberEntry;
+#elif defined(__x86_64__)
+	const uintptr_t top = ((uintptr_t)stack + size) & ~(uintptr_t)15;
+	f->context.rsp = (u64)(top - 8);
+	f->context.rip = (u64)(uintptr_t)&FiberEntry;
+#endif
+	return f;
+}
+void FreeFiber(void *p) {
+	auto *f = (Fiber *)p;
+	if (!f) return;
+	if (current == f) Fatal("Freeing the current guest fiber");
+	munmap(f->mapping, f->mappingSize);
+	delete f;
+}
+void SwitchFiber(void *p) {
+	auto *from = current;
+	auto *to = (Fiber *)p;
+	if (!from || !to) Fatal("Invalid guest fiber switch");
+	if (from == to) return;
+	fegetenv(&from->fp);
+	fesetenv(&to->fp);
+	current = to;
+	PspcFiberSwitch(&from->context, &to->context);
+}
+void *CurrentFiber() { return current; }
 #else
 struct Fiber {
 	ucontext_t context{};

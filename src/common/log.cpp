@@ -6,6 +6,10 @@
 #include <cstdlib>
 #include <mutex>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 namespace logging {
 
 LogLevel g_level = LogLevel::Info;
@@ -50,6 +54,18 @@ void Write(LogLevel level, const char *category, const char *fmt, ...) {
 	vsnprintf(buf, sizeof(buf), fmt, args);
 	va_end(args);
 	std::lock_guard<std::mutex> lock(g_mutex);
+#ifdef __ANDROID__
+	int prio = ANDROID_LOG_INFO;
+	switch (level) {
+	case LogLevel::Trace: prio = ANDROID_LOG_VERBOSE; break;
+	case LogLevel::Debug: prio = ANDROID_LOG_DEBUG; break;
+	case LogLevel::Info: prio = ANDROID_LOG_INFO; break;
+	case LogLevel::Warn: prio = ANDROID_LOG_WARN; break;
+	case LogLevel::Error: prio = ANDROID_LOG_ERROR; break;
+	default: prio = ANDROID_LOG_SILENT; break;
+	}
+	__android_log_print(prio, "PSPC", "[%s][%s] %s", LevelName(level), category, buf);
+#endif
 	FILE *out = g_file ? g_file : stderr;
 	fprintf(out, "[%s][%s] %s\n", LevelName(level), category, buf);
 	if (g_file && level >= LogLevel::Warn) {
@@ -59,6 +75,9 @@ void Write(LogLevel level, const char *category, const char *fmt, ...) {
 
 void GuestOutput(const char *text, size_t len) {
 	std::lock_guard<std::mutex> lock(g_mutex);
+#ifdef __ANDROID__
+	__android_log_print(ANDROID_LOG_INFO, "PSPC-GUEST", "%.*s", (int)len, text);
+#endif
 	fwrite(text, 1, len, stdout);
 	fflush(stdout);
 }

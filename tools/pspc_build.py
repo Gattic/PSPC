@@ -192,7 +192,8 @@ def configure_bundle(root):
     TOOLCHAIN = sdk / 'toolchain' if WINDOWS else None
     required = [BIN / (name + EXE_SUFFIX) for name in ('pspc-recomp', 'pspc-iso', 'pspc-decrypt')]
     required += [LIB / name for name in LINK_LIBS]
-    required += [SEM_HEADER, SRC / 'allegrex/sem.h', SRC / 'common/common.h', SRC / 'recomp/codegen.cpp']
+    required += [SEM_HEADER, SRC / 'allegrex/sem.h', SRC / 'common/common.h', SRC / 'common/fp_control.h',
+                 SRC / 'recomp/codegen.cpp']
     if TOOLCHAIN:
         required.append(TOOLCHAIN / 'bin/x86_64-w64-mingw32-clang++.exe')
     for p in required:

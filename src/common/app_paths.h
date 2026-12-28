@@ -5,6 +5,10 @@
 // Linux uses per-user XDG roots, independently of the install and working directory.
 // Windows retains its per-user, executable-relative installation layout.
 namespace apppaths {
+#if defined(__ANDROID__)
+// Android has no XDG environment; the JNI layer sets the app's private files directory.
+void SetAndroidRoot(const std::string &root);
+#endif
 fs::path ConfigRoot();
 fs::path DataRoot();
 fs::path CacheRoot();

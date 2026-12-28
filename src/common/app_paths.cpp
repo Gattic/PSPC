@@ -4,6 +4,12 @@
 #include <stdexcept>
 
 namespace apppaths {
+#if defined(__ANDROID__)
+namespace {
+fs::path g_androidRoot;
+}
+void SetAndroidRoot(const std::string &root) { g_androidRoot = fs::u8path(root); }
+#endif
 #ifndef _WIN32
 namespace {
 fs::path XdgRoot(const char *variable, const char *fallback) {
@@ -20,6 +26,9 @@ fs::path XdgRoot(const char *variable, const char *fallback) {
 fs::path ConfigRoot() {
 #ifdef _WIN32
 	return ExecutableDir();
+#elif defined(__ANDROID__)
+	if (!g_androidRoot.empty()) return g_androidRoot / "config";
+	return fs::path("/data/local/tmp/pspc/config");
 #else
 	return XdgRoot("XDG_CONFIG_HOME", ".config");
 #endif
@@ -27,6 +36,9 @@ fs::path ConfigRoot() {
 fs::path DataRoot() {
 #ifdef _WIN32
 	return ExecutableDir();
+#elif defined(__ANDROID__)
+	if (!g_androidRoot.empty()) return g_androidRoot / "data";
+	return fs::path("/data/local/tmp/pspc/data");
 #else
 	return XdgRoot("XDG_DATA_HOME", ".local/share");
 #endif
@@ -34,6 +46,9 @@ fs::path DataRoot() {
 fs::path CacheRoot() {
 #ifdef _WIN32
 	return ExecutableDir() / "cache";
+#elif defined(__ANDROID__)
+	if (!g_androidRoot.empty()) return g_androidRoot / "cache";
+	return fs::path("/data/local/tmp/pspc/cache");
 #else
 	return XdgRoot("XDG_CACHE_HOME", ".cache");
 #endif
@@ -41,6 +56,9 @@ fs::path CacheRoot() {
 fs::path StateRoot() {
 #ifdef _WIN32
 	return ExecutableDir();
+#elif defined(__ANDROID__)
+	if (!g_androidRoot.empty()) return g_androidRoot / "state";
+	return fs::path("/data/local/tmp/pspc/state");
 #else
 	return XdgRoot("XDG_STATE_HOME", ".local/state");
 #endif

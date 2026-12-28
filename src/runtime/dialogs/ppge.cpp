@@ -5,6 +5,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__ANDROID__)
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "third_party/stb_truetype.h"
 #else
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -23,7 +26,7 @@
 #include "runtime/host/host.h"
 #include "runtime/io/io.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)
 // fontconfig exposes POSIX stat macros; include it after the PSP's stat layout declarations.
 #include <fontconfig/fontconfig.h>
 #endif
@@ -108,6 +111,67 @@ private:
 	float ascent_ = 15, descent_ = 4;
 };
 
+#elif defined(__ANDROID__)
+// Android ships Roboto; stb_truetype reads it for the dialogs that run before firmware fonts
+// are installed (or for characters the PGF fonts lack).
+class GdiFont {
+public:
+	bool Init(int emPx) {
+		static const char *const paths[] = {
+			"/system/fonts/Roboto-Regular.ttf",
+			"/system/fonts/RobotoCondensed-Regular.ttf",
+			"/system/fonts/DroidSans.ttf",
+		};
+		for (const char *path : paths) {
+			FILE *f = fopen(path, "rb");
+			if (!f) continue;
+			fseek(f, 0, SEEK_END);
+			long size = ftell(f);
+			fseek(f, 0, SEEK_SET);
+			if (size <= 0 || size > 32 * 1024 * 1024) { fclose(f); continue; }
+			data_.resize((size_t)size);
+			size_t got = fread(data_.data(), 1, data_.size(), f);
+			fclose(f);
+			if (got != data_.size()) continue;
+			const int offset = stbtt_GetFontOffsetForIndex(data_.data(), 0);
+			if (offset < 0 || !stbtt_InitFont(&font_, data_.data(), offset)) continue;
+			scale_ = stbtt_ScaleForPixelHeight(&font_, (float)emPx);
+			int ascent = 0, descent = 0, lineGap = 0;
+			stbtt_GetFontVMetrics(&font_, &ascent, &descent, &lineGap);
+			ascent_ = ascent * scale_;
+			descent_ = -descent * scale_;
+			valid_ = true;
+			return true;
+		}
+		return false;
+	}
+	bool Valid() const { return valid_; }
+	float Ascent() const { return ascent_; }
+	float Descent() const { return descent_; }
+	bool Render(u32 code, GlyphImg &out) {
+		if (!valid_ || code > 0x10FFFF) return false;
+		int advance = 0, lsb = 0;
+		stbtt_GetCodepointHMetrics(&font_, (int)code, &advance, &lsb);
+		int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		stbtt_GetCodepointBitmapBox(&font_, (int)code, scale_, scale_, &x0, &y0, &x1, &y1);
+		out = {};
+		out.w = std::max(0, x1 - x0);
+		out.h = std::max(0, y1 - y0);
+		out.left = (float)x0;
+		out.top = (float)-y0;
+		out.adv = advance * scale_;
+		if (out.w == 0 || out.h == 0) return true;
+		out.alpha.assign((size_t)out.w * out.h, 0);
+		stbtt_MakeCodepointBitmap(&font_, out.alpha.data(), out.w, out.h, out.w, scale_, scale_, (int)code);
+		return true;
+	}
+
+private:
+	std::vector<u8> data_;
+	stbtt_fontinfo font_{};
+	float scale_ = 0, ascent_ = 15, descent_ = 4;
+	bool valid_ = false;
+};
 #else
 class GdiFont {
 public:

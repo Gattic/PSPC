@@ -10,14 +10,13 @@
 // NaN, dot products use the exact datapath model, vcmp reads denormals as zero, vmin/vmax use the
 // hardware order, vcrsp.t runs its lanes z, y, x, and float ops round to nearest whatever the
 // FPU's mode. Each of these is backed by a recorded pspautotests result.
-#include <xmmintrin.h>
-
 #include <algorithm>
 #include <bit>
 #include <cmath>
 
 #include "allegrex/guestmem.h"
 #include "allegrex/vfpu_exec.h"
+#include "common/fp_control.h"
 
 // The interpreter and recompiled code must round identically: no fused multiply-add.
 #if defined(__clang__)
@@ -235,12 +234,12 @@ static inline float AccurateDot(const float *s, const float *t) {
 struct NearestRounding {
 	explicit NearestRounding(const Ctx *c) : active(kHardwareFloat && (c->fcr31 & 3) != 0) {
 		if (active) {
-			saved = _mm_getcsr();
-			_mm_setcsr(saved & ~(unsigned)_MM_ROUND_MASK);
+			saved = fp::GetControl();
+			fp::SetControl(saved & ~(unsigned)fp::kRoundMask);
 		}
 	}
 	~NearestRounding() {
-		if (active) _mm_setcsr(saved);
+		if (active) fp::SetControl(saved);
 	}
 	bool active;
 	unsigned saved = 0;

@@ -4,6 +4,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <wincodec.h>
+#elif defined(__ANDROID__)
+#include <android/imagedecoder.h>
 #else
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -38,6 +40,40 @@ IWICImagingFactory *Factory() {
 	return factory;
 }
 
+#elif defined(__ANDROID__)
+bool DecodeWithImageDecoder(const u8 *data, size_t size, int limit, bool wantRgba, int *width, int *height,
+                            std::vector<u8> &pixels) {
+	if (!data || size == 0) return false;
+	AImageDecoder *decoder = nullptr;
+	if (AImageDecoder_createFromBuffer(data, size, &decoder) != ANDROID_IMAGE_DECODER_SUCCESS || !decoder) return false;
+	bool ok = false;
+	const AImageDecoderHeaderInfo *info = AImageDecoder_getHeaderInfo(decoder);
+	const int w = AImageDecoderHeaderInfo_getWidth(info);
+	const int h = AImageDecoderHeaderInfo_getHeight(info);
+	if (w > 0 && h > 0 && w <= limit && h <= limit &&
+	    AImageDecoder_setAndroidBitmapFormat(decoder, ANDROID_BITMAP_FORMAT_RGBA_8888) == ANDROID_IMAGE_DECODER_SUCCESS &&
+	    AImageDecoder_setUnpremultipliedRequired(decoder, true) == ANDROID_IMAGE_DECODER_SUCCESS) {
+		const size_t stride = (size_t)w * 4;
+		std::vector<u8> rgba(stride * (size_t)h);
+		if (AImageDecoder_decodeImage(decoder, rgba.data(), stride, rgba.size()) == ANDROID_IMAGE_DECODER_SUCCESS) {
+			if (wantRgba) {
+				pixels = std::move(rgba);
+			} else {
+				pixels.resize((size_t)w * (size_t)h * 3);
+				for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; ++i) {
+					pixels[i * 3 + 0] = rgba[i * 4 + 0];
+					pixels[i * 3 + 1] = rgba[i * 4 + 1];
+					pixels[i * 3 + 2] = rgba[i * 4 + 2];
+				}
+			}
+			*width = w;
+			*height = h;
+			ok = true;
+		}
+	}
+	AImageDecoder_delete(decoder);
+	return ok;
+}
 #else
 bool DecodePixels(const u8 *data, size_t size, int limit, AVPixelFormat format, int *width, int *height,
                   std::vector<u8> &pixels) {
@@ -115,7 +151,9 @@ bool ParseJpegHeader(const u8 *data, size_t size, JpegInfo *info) {
 }
 
 bool DecodeJpegRgb(const u8 *data, size_t size, int *width, int *height, std::vector<u8> *rgb) {
-#ifndef _WIN32
+#if defined(__ANDROID__)
+	return DecodeWithImageDecoder(data, size, 0x4000, false, width, height, *rgb);
+#elif !defined(_WIN32)
 	return DecodePixels(data, size, 0x4000, AV_PIX_FMT_RGB24, width, height, *rgb);
 #else
 	IWICImagingFactory *factory = Factory();
@@ -149,7 +187,13 @@ bool DecodeJpegRgb(const u8 *data, size_t size, int *width, int *height, std::ve
 }
 
 bool DecodeImageRgba(const u8 *data, size_t size, int *width, int *height, std::vector<u32> *rgba) {
-#ifndef _WIN32
+#if defined(__ANDROID__)
+	std::vector<u8> bytes;
+	if (!DecodeWithImageDecoder(data, size, 0x1000, true, width, height, bytes)) return false;
+	rgba->resize(bytes.size() / 4);
+	memcpy(rgba->data(), bytes.data(), bytes.size());
+	return true;
+#elif !defined(_WIN32)
 	std::vector<u8> bytes;
 	if (!DecodePixels(data, size, 0x1000, AV_PIX_FMT_RGBA, width, height, bytes)) return false;
 	rgba->resize(bytes.size() / 4);

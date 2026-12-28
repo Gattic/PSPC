@@ -1,16 +1,20 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 // Portions derived from PPSSPP (https://github.com/hrydgard/ppsspp), Copyright (c) 2012- PPSSPP Project, GPL-2.0-or-later.
 //
-// GERowSum4 (GPU/Software/GEMath.h) with SSE2: four GE matrix row sums sharing their left operands, the
-// result bit-identical to four scalar GERowSum calls (lanes it can't do exactly fall back to those).
+// GERowSum4 (GPU/Software/GEMath.h): four GE matrix row sums sharing their left operands, the
+// result bit-identical to four scalar GERowSum calls (lanes the SIMD path can't do exactly fall
+// back to those). x86 uses SSE2; other hosts use the same bit-exact scalar calculations.
 #pragma once
-
-#include <emmintrin.h>
 
 #include "gpu/gemath.h"
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#define PSPC_GPU_GEMATH_SSE2 1
+#include <emmintrin.h>
+#endif
+
 namespace gpu {
 
+#if defined(PSPC_GPU_GEMATH_SSE2)
 // a: the left operands (truncated to float24 here); b[k]: the k-th row's four entries, already float24s.
 // Returns lane c = GERowSum(a[k] * b[k][c], k < count).
 template <int count>
@@ -73,5 +77,17 @@ inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
 		}
 	}
 }
+
+#else
+template <int count>
+inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
+	for (int c = 0; c < 4; ++c) {
+		float col[4];
+		for (int k = 0; k < count; ++k)
+			col[k] = b[k][c];
+		out[c] = GERow(a, col, count);
+	}
+}
+#endif
 
 }  // namespace gpu

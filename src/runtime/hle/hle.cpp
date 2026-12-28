@@ -1,8 +1,6 @@
 ﻿// SPDX-License-Identifier: GPL-2.0-or-later
 #include "runtime/hle/hle.h"
 
-#include <xmmintrin.h>
-
 #include <algorithm>
 #include <deque>
 #include <fstream>
@@ -13,6 +11,7 @@
 #include <vector>
 
 #include "allegrex/guestmem.h"
+#include "common/fp_control.h"
 #include "common/log.h"
 #include "runtime/core/cpu.h"
 #include "runtime/core/dispatch.h"
@@ -162,8 +161,8 @@ void Syscall(Ctx *c, u32 insn, u32 pc) {
 	}
 	// A syscall breaks an ll/sc pair (cpu/lsu/llsc), and native code runs in the default FP mode.
 	c->llbit = 0;
-	const unsigned guestCsr = _mm_getcsr();
-	_mm_setcsr(0x1F80);
+	const unsigned guestCsr = fp::GetControl();
+	fp::SetControl(fp::kDefault);
 	const SyscallEntry *prev = g_current;
 	u32 prevPc = g_currentCallerPc;
 	g_current = &e;
@@ -193,7 +192,7 @@ void Syscall(Ctx *c, u32 insn, u32 pc) {
 	}
 	g_current = prev;
 	g_currentCallerPc = prevPc;
-	_mm_setcsr(guestCsr);
+	fp::SetControl(guestCsr);
 }
 
 bool AddAlias(const std::string &library, u32 aliasNid, u32 targetNid) {

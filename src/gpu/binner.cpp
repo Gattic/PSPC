@@ -15,11 +15,7 @@
 #include <thread>
 #include <vector>
 
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-#include <xmmintrin.h>
-
+#include "common/fp_control.h"
 #include "gpu/backend.h"
 #include "gpu/ge_state.h"
 #include "gpu/render.h"
@@ -85,13 +81,7 @@ private:
 		std::atomic<int> done{ 0 };
 	};
 
-	static void Pause() {
-#if defined(_MSC_VER)
-		_mm_pause();
-#elif defined(__x86_64__) || defined(__i386__)
-		__builtin_ia32_pause();
-#endif
-	}
+	static void Pause() { fp::Pause(); }
 
 	void RunTasks(Job &job) {
 		for (;;) {
@@ -804,12 +794,12 @@ void ParallelFor(int count, const std::function<void(int)> &fn) {
 		return;
 	}
 	// The same floating-point mode on every thread, so results don't depend on where they ran.
-	const unsigned csr = _mm_getcsr();
+	const unsigned csr = fp::GetControl();
 	const std::function<void(int)> task = [&](int i) {
-		const unsigned saved = _mm_getcsr();
-		_mm_setcsr(csr);
+		const unsigned saved = fp::GetControl();
+		fp::SetControl(csr);
 		fn(i);
-		_mm_setcsr(saved);
+		fp::SetControl(saved);
 	};
 	pool.ParallelFor(count, task);
 }

@@ -13,9 +13,9 @@
 
 #include <bit>
 #include <cmath>
-#include <xmmintrin.h>
 
 #include "allegrex/ctx.h"
+#include "common/fp_control.h"
 #include "allegrex/guestmem.h"
 #include "allegrex/insn.h"
 
@@ -51,15 +51,16 @@ PSPC_FORCEINLINE double RoundIeee754(double d) {
 
 PSPC_FORCEINLINE u32 F2U(float f) { return std::bit_cast<u32>(f); }
 
-// The FPU's rounding mode (fcr31 bits 0-1) and flush-to-zero (bit 24) map onto MXCSR. Each guest
-// thread is a fiber created with FIBER_FLAG_FLOAT_SWITCH, so the setting follows the thread.
-// It also clears the host's exception flags, which hold the guest FPU's (see FpuExceptionBits).
+// The FPU's rounding mode (fcr31 bits 0-1) and flush-to-zero (bit 24) map onto the host's FP
+// control register. Each guest thread is a fiber created with FIBER_FLAG_FLOAT_SWITCH on
+// Windows; on POSIX fibers save and restore fenv_t. It also clears the host's exception flags,
+// which hold the guest FPU's (see FpuExceptionBits).
 PSPC_FORCEINLINE void ApplyFpuMode(u32 fcr31) {
-	static const unsigned rc[4] = {_MM_ROUND_NEAREST, _MM_ROUND_TOWARD_ZERO, _MM_ROUND_UP, _MM_ROUND_DOWN};
-	unsigned csr = _mm_getcsr() & ~(unsigned)(_MM_ROUND_MASK | _MM_FLUSH_ZERO_MASK | 0x40 | _MM_EXCEPT_MASK);
+	static const unsigned rc[4] = {fp::kRoundNearest, fp::kRoundZero, fp::kRoundUp, fp::kRoundDown};
+	unsigned csr = fp::GetControl() & ~(unsigned)(fp::kRoundMask | fp::kFlushToZeroMask | 0x40 | fp::kExceptMask);
 	csr |= rc[fcr31 & 3];
-	if (fcr31 & (1u << 24)) csr |= _MM_FLUSH_ZERO_ON | 0x40;
-	_mm_setcsr(csr);
+	if (fcr31 & (1u << 24)) csr |= fp::kFlushToZero | 0x40;
+	fp::SetControl(csr);
 }
 
 // fcr31 exception bits: the sticky flags at bits 2-6 and the cause at 12-16, both in the order
@@ -74,13 +75,13 @@ constexpr u32 FCR31_INVALID = (1u << 6) | (1u << 16);
 // operand is invalid; sqrt of a negative and inf * 0 are done in software) set FCR31_INVALID in
 // fcr31 directly.
 PSPC_FORCEINLINE u32 FpuExceptionBits() {
-	const unsigned csr = _mm_getcsr();
+	const unsigned csr = fp::GetControl();
 	u32 e = 0;
-	if (csr & _MM_EXCEPT_INEXACT) e |= 1;
-	if (csr & _MM_EXCEPT_UNDERFLOW) e |= 2;
-	if (csr & _MM_EXCEPT_OVERFLOW) e |= 4;
-	if (csr & _MM_EXCEPT_DIV_ZERO) e |= 8;
-	if (csr & _MM_EXCEPT_INVALID) e |= 16;
+	if (csr & fp::kExceptInexact) e |= 1;
+	if (csr & fp::kExceptUnderflow) e |= 2;
+	if (csr & fp::kExceptOverflow) e |= 4;
+	if (csr & fp::kExceptDivideZero) e |= 8;
+	if (csr & fp::kExceptInvalid) e |= 16;
 	return (e << 2) | (e << 12);
 }
 

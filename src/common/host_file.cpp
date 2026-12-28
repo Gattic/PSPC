@@ -51,9 +51,11 @@ bool Stat(const std::filesystem::path &path, Info &out, std::error_code &ec) {
 	out.modified = (s64)st.st_mtim.tv_sec * 1000000 + st.st_mtim.tv_nsec / 1000;
 	// Linux cannot set a birth time. Preserve guest-set FAT creation times as file metadata,
 	// so they survive restart, rename and copies performed by the PSP's savedata utility.
+#ifndef __ANDROID__
 	s64 created;
 	if (getxattr(path.c_str(), "user.pspc.created", &created, sizeof(created)) == sizeof(created))
 		out.created = created;
+#endif
 #endif
 	ec.clear();
 	return true;
@@ -85,8 +87,15 @@ bool SetTimes(const std::filesystem::path &path, const s64 *created, const s64 *
 	};
 	if (accessed) set(ts[0], *accessed);
 	if (modified) set(ts[1], *modified);
-	if ((created && setxattr(path.c_str(), "user.pspc.created", created, sizeof(*created), 0) != 0) ||
-	    utimensat(AT_FDCWD, path.c_str(), ts, 0) != 0) {
+#ifndef __ANDROID__
+	if (created && setxattr(path.c_str(), "user.pspc.created", created, sizeof(*created), 0) != 0) {
+		ec = std::error_code(errno, std::generic_category());
+		return false;
+	}
+#else
+	(void)created;  // Android's app storage may not support user xattrs; mtime is enough.
+#endif
+	if (utimensat(AT_FDCWD, path.c_str(), ts, 0) != 0) {
 		ec = std::error_code(errno, std::generic_category());
 		return false;
 	}
