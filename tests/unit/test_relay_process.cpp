@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The relay for public game servers (net/relay_process.h): the command that runs it, and starting it.
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -86,6 +87,15 @@ TEST(start_process_runs_in_its_folder_with_only_the_standard_streams) {
 	// A descriptor the child must not inherit (not close-on-exec, like the guest's sockets).
 	int leaked[2];
 	CHECK(pipe(leaked) == 0);
+	// Move the pipe above the descriptors /bin/sh uses for the script itself, so its own open
+	// script fd cannot look like an inherited descriptor in the child's /proc/$$/fd listing.
+	const int high0 = fcntl(leaked[0], F_DUPFD, 100);
+	const int high1 = fcntl(leaked[1], F_DUPFD, 100);
+	close(leaked[0]);
+	close(leaked[1]);
+	CHECK(high0 >= 0 && high1 >= 0);
+	leaked[0] = high0;
+	leaked[1] = high1;
 	MakeExecutable(temp.Path() / "child.sh", "#!/bin/sh\npwd\necho \"args: $1|$2\"\nls /proc/$$/fd | tr '\\n' ' '\necho\necho done\n");
 	CHECK(hostsys::StartProcess({(temp.Path() / "child.sh").string(), "a b", "c"}, temp.Path() / "work", log) == false);   // no such folder
 	fs::create_directories(temp.Path() / "work");
