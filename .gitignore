@@ -42,3 +42,10 @@ __pycache__/
 
 # Downloaded third-party binaries (fetched by tools/fetch_deps.ps1)
 /third_party/
+
+# Android build output and local SDK configuration
+/android/.gradle/
+/android/.cxx/
+/android/**/.cxx/
+/android/**/build/
+/android/local.properties

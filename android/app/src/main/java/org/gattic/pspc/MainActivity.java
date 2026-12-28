@@ -1,0 +1,330 @@
+package org.gattic.pspc;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.DocumentsContract;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Game library and settings entry point. */
+public class MainActivity extends Activity {
+    private static final int REQ_FOLDER = 1001;
+    private static final String[] GAME_EXTENSIONS = {".iso", ".cso", ".zso", ".dax", ".jso", ".pbp", ".prx", ".elf"};
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final List<GameEntry> games = new ArrayList<>();
+    private ListView listView;
+    private View emptyView;
+    private TextView summary;
+    private TextView footer;
+    private GameAdapter adapter;
+    private volatile boolean scanning;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        NativeBridge.ensureInit(this);
+
+        listView = findViewById(R.id.gameList);
+        emptyView = findViewById(R.id.emptyView);
+        summary = findViewById(R.id.summary);
+        footer = findViewById(R.id.footer);
+        adapter = new GameAdapter(this, executor);
+        listView.setAdapter(adapter);
+        listView.setEmptyView(emptyView);
+        listView.setOnItemClickListener((parent, view, position, id) -> openGame(adapter.getItem(position)));
+
+        findViewById(R.id.buttonRefresh).setOnClickListener(v -> refresh());
+        findViewById(R.id.buttonSettings).setOnClickListener(v -> showSettings());
+        findViewById(R.id.buttonAddFolder).setOnClickListener(v -> pickFolder());
+        refresh();
+    }
+
+    private void pickFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_FOLDER);
+        } catch (Exception e) {
+            Toast.makeText(this, "No document picker available", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FOLDER || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) {
+            // Some providers do not offer persistable grants; keep the URI for this session.
+        }
+        PspcEnv.prefs(this).edit().putString(PspcEnv.KEY_FOLDER_URI, uri.toString()).apply();
+        refresh();
+    }
+
+    private void refresh() {
+        if (scanning) return;
+        scanning = true;
+        summary.setText("Scanning games…");
+        final File gamesDir = PspcEnv.gamesDir(this);
+        final String tree = PspcEnv.folderUri(this);
+        executor.execute(() -> {
+            PspcEnv.ensureAssets(this);
+            NativeBridge.ensureInit(this);
+            List<GameEntry> found = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            try {
+                GameEntry[] nativeEntries = NativeBridge.nativeScanGames(gamesDir.getAbsolutePath());
+                if (nativeEntries != null) {
+                    for (GameEntry entry : nativeEntries) {
+                        if (entry.path != null && seen.add(entry.key())) found.add(entry);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            if (!tree.isEmpty()) {
+                try {
+                    for (GameEntry entry : scanTree(Uri.parse(tree))) {
+                        if (entry.uri != null && seen.add(entry.key())) found.add(entry);
+                    }
+                } catch (Exception e) {
+                    // Keep the direct folder working when a provider grant was revoked.
+                }
+            }
+            Collections.sort(found, (a, b) -> {
+                String ta = a.title == null ? "" : a.title;
+                String tb = b.title == null ? "" : b.title;
+                return String.CASE_INSENSITIVE_ORDER.compare(ta, tb);
+            });
+            runOnUiThread(() -> {
+                scanning = false;
+                games.clear();
+                games.addAll(found);
+                adapter.setGames(games);
+                summary.setText(String.format(Locale.US, "%d %s", games.size(), games.size() == 1 ? "game" : "games"));
+                updateFooter(gamesDir, tree);
+            });
+        });
+    }
+
+    private void updateFooter(File gamesDir, String tree) {
+        String text = "Games folder: " + gamesDir.getAbsolutePath();
+        if (!tree.isEmpty()) text += "\nFolder picker: active";
+        footer.setText(text);
+    }
+
+    private List<GameEntry> scanTree(Uri treeUri) {
+        List<GameEntry> out = new ArrayList<>();
+        final String rootId;
+        try {
+            rootId = DocumentsContract.getTreeDocumentId(treeUri);
+        } catch (Exception e) {
+            return out;
+        }
+        scanTreeDir(treeUri, rootId, 0, out);
+        return out;
+    }
+
+    private void scanTreeDir(Uri treeUri, String documentId, int depth, List<GameEntry> out) {
+        if (depth > 3) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId);
+        String[] cols = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+        };
+        try (Cursor cursor = getContentResolver().query(children, cols, null, null, null)) {
+            if (cursor == null) return;
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                String name = cursor.getString(1);
+                String mime = cursor.getString(2);
+                long size = cursor.isNull(3) ? 0 : cursor.getLong(3);
+                if (id == null || name == null) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (depth < 3) scanTreeDir(treeUri, id, depth + 1, out);
+                    continue;
+                }
+                String lower = name.toLowerCase(Locale.US);
+                boolean allowed = false;
+                for (String ext : GAME_EXTENSIONS) {
+                    if (lower.endsWith(ext)) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (!allowed) continue;
+                if (depth > 0 && (lower.endsWith(".prx") || lower.endsWith(".elf"))) continue;
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(treeUri, id);
+                int dot = name.lastIndexOf('.');
+                String title = dot > 0 ? name.substring(0, dot) : name;
+                out.add(new GameEntry(doc, title, size));
+            }
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    private void openGame(GameEntry entry) {
+        if (entry.path == null && entry.uri == null) return;
+        Intent intent = new Intent(this, EmulatorActivity.class);
+        if (entry.path != null) intent.putExtra(EmulatorActivity.EXTRA_PATH, entry.path);
+        else {
+            intent.putExtra(EmulatorActivity.EXTRA_URI, entry.uri.toString());
+            intent.putExtra(EmulatorActivity.EXTRA_NAME, entry.sourceName);
+        }
+        startActivity(intent);
+    }
+
+    private void showSettings() {
+        SharedPreferences prefs = PspcEnv.prefs(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        root.setPadding(pad, pad / 2, pad, pad / 2);
+
+        TextView volumeLabel = new TextView(this);
+        volumeLabel.setTextSize(15);
+        volumeLabel.setTextColor(Color.WHITE);
+        final int initialVolume = PspcEnv.volume(this);
+        volumeLabel.setText("Volume: " + initialVolume + "%");
+        root.addView(volumeLabel);
+
+        SeekBar volume = new SeekBar(this);
+        volume.setMax(100);
+        volume.setProgress(initialVolume);
+        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) {
+                volumeLabel.setText("Volume: " + value + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        root.addView(volume);
+
+        CheckBox touch = new CheckBox(this);
+        touch.setText("Show touch controls");
+        touch.setTextColor(Color.WHITE);
+        touch.setChecked(PspcEnv.touchControls(this));
+        root.addView(touch);
+
+        CheckBox network = new CheckBox(this);
+        network.setText("Enable networking");
+        network.setTextColor(Color.WHITE);
+        network.setChecked(PspcEnv.network(this));
+        root.addView(network);
+
+        EditText adhoc = addField(root, "Ad hoc server (host or host:port)", prefs.getString(PspcEnv.KEY_ADHOC, "localhost"), false);
+        EditText firmware = addField(root, "Firmware version reported to games", prefs.getString(PspcEnv.KEY_FIRMWARE, "6.60"), false);
+        EditText npServer = addField(root, "PSPC Network server (http://…, optional)", prefs.getString(PspcEnv.KEY_NP_SERVER, ""), false);
+        EditText npId = addField(root, "PSPC Network online ID (optional)", prefs.getString(PspcEnv.KEY_NP_ID, ""), false);
+
+        final Button forget = PspcEnv.folderUri(this).isEmpty() ? null : new Button(this);
+        if (forget != null) {
+            forget.setText("Forget chosen folder");
+            root.addView(forget);
+        }
+
+        TextView note = new TextView(this);
+        note.setText("Games folder path is shown at the bottom of the library. Native (AOT) code is not built on Android; games run in the interpreter.");
+        note.setTextSize(12);
+        note.setTextColor(Color.LTGRAY);
+        note.setPadding(0, dp(8), 0, 0);
+        root.addView(note);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(root);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Settings")
+                .setView(scroll)
+                .setPositiveButton("Save", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            save.setOnClickListener(v -> {
+                String fw = firmware.getText().toString().trim();
+                if (PspcEnv.parseFirmware(fw, -1) < 0) {
+                    Toast.makeText(this, "Firmware must look like 6.60", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                prefs.edit()
+                        .putInt(PspcEnv.KEY_VOLUME, volume.getProgress())
+                        .putBoolean(PspcEnv.KEY_TOUCH, touch.isChecked())
+                        .putBoolean(PspcEnv.KEY_NETWORK, network.isChecked())
+                        .putString(PspcEnv.KEY_ADHOC, adhoc.getText().toString().trim())
+                        .putString(PspcEnv.KEY_FIRMWARE, fw)
+                        .putString(PspcEnv.KEY_NP_SERVER, npServer.getText().toString().trim())
+                        .putString(PspcEnv.KEY_NP_ID, npId.getText().toString().trim())
+                        .apply();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+        if (forget != null) {
+            forget.setOnClickListener(v -> {
+                prefs.edit().remove(PspcEnv.KEY_FOLDER_URI).apply();
+                Toast.makeText(this, "Chosen folder removed", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+                refresh();
+            });
+        }
+    }
+
+    private EditText addField(LinearLayout parent, String hint, String value, boolean numeric) {
+        TextView label = new TextView(this);
+        label.setText(hint);
+        label.setTextSize(13);
+        label.setTextColor(Color.LTGRAY);
+        label.setPadding(0, dp(10), 0, 0);
+        parent.addView(label);
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setText(value == null ? "" : value);
+        field.setSingleLine(true);
+        field.setTextColor(Color.WHITE);
+        field.setHintTextColor(Color.GRAY);
+        if (numeric) field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        parent.addView(field);
+        return field;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdownNow();
+    }
+}
