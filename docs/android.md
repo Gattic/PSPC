@@ -93,16 +93,18 @@ into the app-private data directory on first start.
 
 ## Verification
 
-The debug and release APKs were built for both ABIs and installed on an API 35 x86_64 emulator.
+The debug and release APKs were built for both ABIs; the debug APK was installed on an API 35
+x86_64 emulator.
 Verified on device:
 
 - cold start, bundled asset extraction and library scanning of the synthetic PBP and of a real
   UMD game image (`Syphon Filter: Combat Ops`, `NPUG80114`);
 - SAF folder picker persistence and scanning: chosen-folder PBP and ISO entries resolve titles,
   IDs and sizes through the fd bridge, and both launch from their SAF descriptors;
-- real-game boot: the UMD game loaded its executable and rendered the SCE/copyright 3D globe
-  through EGL/GLES2 with the aspect-preserved 480x272 framebuffer, while the AAudio stream
-  opened, started and consumed mixer frames;
+- real-game boot: the UMD game loaded its executable and rendered the publisher name,
+  ESRB rating screen and animated SCE/copyright 3D globe through EGL/GLES2 with the
+  aspect-preserved 480x272 framebuffer, while the AAudio stream opened, started and consumed
+  mixer frames; F12 frame capture produced non-black 2400x1080 screenshots from the guest frame;
 - touch controls and gamepad/key mapping: a touch press on ✕ reached the runtime as `0x4000`
   and a Start key press as `0x0008`;
 - clean stop via Back/Quit and activity exit: the scheduler reported `Exited with code 0`, the
@@ -114,5 +116,6 @@ Verified on device:
   app UID.
 
 On the desktop Linux build, the fixture-free CMake build and CTest suite passed (40/40 tests,
-with `pspc_decrypt_tests` excluded because it requires external M33 fixtures, and the Android
-SDK's Ninja on `PATH` for the AOT pipeline tests).
+with `pspc_decrypt_tests` excluded because it requires external M33 fixtures). The AOT pipeline
+tests discover the Ninja and CMake used to configure the build from `CMakeCache.txt`, so they
+pass with a minimal `PATH`.
