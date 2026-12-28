@@ -115,6 +115,13 @@ Verified on device:
 - `libpspc_decrypt.so` extracted with execute permission and ran `pspc-decrypt version` as the
   app UID.
 
+Post-globe title and profile-entry progression was not verified on the available emulator: the
+only AVD is an unaccelerated x86_64 API 35 image (the current user cannot read or write
+`/dev/kvm`), and the software-rendered copyright globe intro was still running after more than
+40 minutes of wall time. No physical adb device was attached. Completing that check requires a
+KVM-accelerated AVD or a physical device; this is an emulator-speed limit, not an observed
+runtime defect.
+
 On the desktop Linux build, the fixture-free CMake build and CTest suite passed (40/40 tests,
 with `pspc_decrypt_tests` excluded because it requires external M33 fixtures). The AOT pipeline
 tests discover the Ninja and CMake used to configure the build from `CMakeCache.txt`, so they
