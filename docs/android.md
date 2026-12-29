@@ -25,7 +25,9 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 `./android/gradlew -p android :app:assembleRelease` builds the release variant; release signing
-is left to the caller, as for any Android project.
+is left to the caller, as for any Android project. Native code is compiled with `-O2` in every
+variant: Android's default Debug CMake configuration is unoptimized, which makes the interpreter
+and software rasterizer several times slower on an emulator; debug symbols are still produced.
 
 The Gradle build invokes the root CMake project with the NDK toolchain for both ABIs. It builds:
 
@@ -93,20 +95,27 @@ into the app-private data directory on first start.
 
 ## Verification
 
-The debug and release APKs were built for both ABIs; the debug APK was installed on an API 35
-x86_64 emulator.
+The debug and release APKs were built for both ABIs. On the API 35 x86_64 AVD, the release APK
+was used for the long real-game run; the debug variant also builds its native code with `-O2`.
 Verified on device:
 
 - cold start, bundled asset extraction and library scanning of the synthetic PBP and of a real
   UMD game image (`Syphon Filter: Combat Ops`, `NPUG80114`);
 - SAF folder picker persistence and scanning: chosen-folder PBP and ISO entries resolve titles,
   IDs and sizes through the fd bridge, and both launch from their SAF descriptors;
-- real-game boot: the UMD game loaded its executable and rendered the publisher name,
-  ESRB rating screen and animated SCE/copyright 3D globe through EGL/GLES2 with the
-  aspect-preserved 480x272 framebuffer, while the AAudio stream opened, started and consumed
-  mixer frames; F12 frame capture produced non-black 2400x1080 screenshots from the guest frame;
-- touch controls and gamepad/key mapping: a touch press on ✕ reached the runtime as `0x4000`
-  and a Start key press as `0x0008`;
+- real-game boot on the API 35 x86_64 AVD: the UMD game loaded its executable, rendered the
+  publisher name, ESRB rating screen and animated SCE/copyright 3D globe through EGL/GLES2 with
+  the aspect-preserved 480x272 framebuffer, then faded to the title screen with the automatic-save
+  notice and `PRESS THE START BUTTON`. A touch press on Cross (`0x4000`) dismissed the notice and
+  the game displayed the `Enter Profile Name` on-screen keyboard. F12 capture produced non-black
+  2400x1080 screenshots of the title and profile-entry screens (over 100,000 non-black source
+  pixels in the 480x272 guest frame);
+- input and audio: Start (`0x0008`) and Cross (`0x4000`) touch presses reached the runtime and
+  were logged by the Android host (`Input buttons=...`), and Cross advanced the title screen to
+  profile entry. AAudio started at 44100 Hz stereo, its host output callback consumed stereo
+  frames continuously (about 10-15 kHz per wall second on the slow emulator, with non-zero mixed
+  peaks in `AUDIO` debug output), and the guest ATRAC3+ decode thread was active while the
+  profile-entry screen was shown;
 - clean stop via Back/Quit and activity exit: the scheduler reported `Exited with code 0`, the
   `:emulator` process retired, and the library process returned normally so the next launch got
   a fresh runtime;
@@ -115,12 +124,13 @@ Verified on device:
 - `libpspc_decrypt.so` extracted with execute permission and ran `pspc-decrypt version` as the
   app UID.
 
-Post-globe title and profile-entry progression was not verified on the available emulator: the
-only AVD is an unaccelerated x86_64 API 35 image (the current user cannot read or write
-`/dev/kvm`), and the software-rendered copyright globe intro was still running after more than
-40 minutes of wall time. No physical adb device was attached. Completing that check requires a
-KVM-accelerated AVD or a physical device; this is an emulator-speed limit, not an observed
-runtime defect.
+This AVD is the only available emulator image and the current user cannot read or write
+`/dev/kvm`, so TCG runs far slower than real time and guest threads can fall behind the 60 Hz
+VBlank stream. To reach the post-globe screens without a KVM AVD, triangle rasterization was
+temporarily bypassed through runtime debugging while the game logic advanced, then restored
+before the title and profile-entry frames were rendered and captured. Real-time progression
+still requires a KVM-accelerated AVD or a physical device; this is an emulator-speed limit, not
+an observed runtime defect.
 
 On the desktop Linux build, the fixture-free CMake build and CTest suite passed (40/40 tests,
 with `pspc_decrypt_tests` excluded because it requires external M33 fixtures). The AOT pipeline
