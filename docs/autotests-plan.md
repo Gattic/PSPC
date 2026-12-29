@@ -18,8 +18,8 @@ Where the work differs from the plan below:
 - **3.4 (vblank):** as planned, plus the flag and hcount follow the clock, interrupts pending
   together run in number order, and the first vblank comes 500 us after boot (the window all the
   phase-sensitive recordings agree with). The message dialog's start-up is 549.8 ms.
-- **5.4 (sceMpeg):** the small items are in; GetAvcAu's real AU parsing (the L part) is not, so
-  the mpeg/pmf tests stay known differences with smaller diffs.
+- **5.4 (sceMpeg):** the small items and GetAvcAu's real AU parsing are done; the full demuxer
+  fidelity (the L part) is not, so the mpeg/pmf tests stay known differences with smaller diffs.
 - **5.5 (psmfplayer):** not done. Neither item makes a test pass, and both change what games see.
 - **6.3:** the extended memory fixes every line of `threads/threads/create` but the priority one,
   which needs a 1 us wait timeout and sceKernelCreateThread's cost to disagree with the other
@@ -424,8 +424,9 @@ Several `media_mpeg.cpp` fixes:
   the AU the decoder will step.
 - **AvcDecode:** zeroes esSize and keeps the pts (already present).
 - **RingbufferAvailableSize:** counts packs as AUs are consumed (already present).
-- **Flush:** yields.
-- **RegistStream:** returns `AlignUp(data, 64) + 0x12C0`.
+- **Flush (done):** yields.
+- **RegistStream (done):** returns `AlignUp(data, 64) + 0x12C0` for the first stream, with
+  `0x440` per further registered stream.
 
 These fix most of `video/mpeg/basic`, `video/pmf` and `video/pmf_simple`. They are unlikely to make
 them pass exactly; see the known-differences section. Daxter's intro movie plays through sceMpeg,

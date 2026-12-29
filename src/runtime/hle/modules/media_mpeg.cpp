@@ -490,8 +490,9 @@ int sceMpegRegistStream(u32 mpeg, u32 streamType, u32 streamNum) {
 	default: LOGD("MPEG", "sceMpegRegistStream(%i): unknown stream type", streamType); break;
 	}
 	// On hardware the id is the address of the stream's slot in the mpeg data, 0x440 bytes each
-	// from 0x12C0 past the handle (video/mpeg/basic).
-	u32 sid = ctx->handle + 0x12C0 + 0x440 * (u32)ctx->registeredStreams++;
+	// from 0x12C0 past the 64-byte-aligned data base (video/mpeg/basic).
+	const u32 dataBase = (ctx->workArea + 63u) & ~63u;
+	u32 sid = dataBase + 0x12C0 + 0x440 * (u32)ctx->registeredStreams++;
 	if (!ctx->handle || ctx->streamMap.count(sid)) sid = g_streamIdGen++;
 	StreamInfo info;
 	info.type = (int)streamType;
@@ -929,7 +930,7 @@ u32 sceMpegAvcDecodeFlush(u32 mpeg) {
 	MpegContext *ctx = getMpegCtx(mpeg);
 	if (!ctx) return (u32)-1;
 	if (ctx->nal && ctx->nal->decoder.IsOpen()) ctx->nal->decoder.Flush();
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 // Seeking in MP4 mode: what was fed in and not yet shown is dropped.
@@ -940,7 +941,7 @@ u32 sceMpegFlushAu(u32 mpeg) {
 		ctx->nal->au.clear();
 		if (ctx->nal->decoder.IsOpen()) ctx->nal->decoder.Flush();
 	}
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 int sceMpegInitAu(u32 mpeg, u32 bufferAddr, u32 auPointer) {
@@ -1272,14 +1273,14 @@ u32 sceMpegFlushAllStream(u32 mpeg) {
 		ring->packetsRead = 0;
 		ring->packetsWritePos = 0;
 	}
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 u32 sceMpegFlushStream(u32 mpeg, int stream_addr) {
 	if (!mem::IsValidAddress((u32)stream_addr)) return (u32)-1;
 	MpegContext *ctx = getMpegCtx(mpeg);
 	if (!ctx) return (u32)-1;
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 u32 sceMpegAvcCopyYCbCr(u32 mpeg, u32 sourceAddr, u32 YCbCrAddr) {

@@ -331,6 +331,9 @@ What went in:
   - (c) Transform of large indexed draws in parallel chunks. `ReadVertex` already pre-transforms
     into a cache.
   - (d) `binner::Flush` on `TargetChanged`: avoid flushes when the target doesn't really change.
+    Done in `ge_core.cpp`/`binner.cpp`: a target command whose unpacked framebuffer/depth target
+    fields are unchanged no longer flushes the pending batch. Retail-scene timing and checkpoint
+    verification are still pending the unavailable game images.
 - **Verify:**
   - every checkpoint byte-identical;
   - the gpu pspautotests unchanged;
@@ -356,8 +359,8 @@ What went in:
 - **The change:** rebuild Daxter and Combat Ops, and build Battlefront II.
   - `pspc_build.py` already rebuilds a module whose hints are newer than its DLL.
   - Since Phase 0, a first build also survives Daxter's stack switches and records its hints.
-- **Also:** the launcher could say when hints are newer than the native code ("native code can be
-  improved: Build"), so players' builds don't go stale.
+- **Also (done):** both launchers say when hints are newer than the native code ("native code can
+  be improved: Build"), so players' builds don't go stale.
 
 ### 2.4 Online checkpoints (M, optional)
 The server documents have manual two-instance procedures. A scripted version would protect the

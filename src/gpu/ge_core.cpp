@@ -887,12 +887,30 @@ void Execute_End(u32 op) {
 	}
 }
 
-void ExecuteOp(u32 op, u32 diff) {
+struct TargetKey {
+	u32 fbOffset, zbOffset, fbStride, zbStride;
+	GEBufferFormat fbFormat;
+	bool operator!=(const TargetKey &o) const {
+		return fbOffset != o.fbOffset || zbOffset != o.zbOffset || fbStride != o.fbStride ||
+		       zbStride != o.zbStride || fbFormat != o.fbFormat;
+	}
+};
+
+TargetKey CurrentTargetKey() {
+	return {gstate.getFrameBufAddress() & (VRAM_SIZE - 1), gstate.getDepthBufAddress() & (VRAM_SIZE - 1),
+	        (u32)gstate.FrameBufStride(), (u32)gstate.DepthBufStride(), gstate.FrameBufFormat()};
+}
+
+void ExecuteOp(u32 op, u32 diff, bool targetChanged = true) {
 	const u32 cmd = op >> 24;
 	const u8 flags = cmdFlags[cmd];
 	if (diff && flags) {
-		if (flags & CF_TARGET)
-			binner::TargetChanged();
+		if (flags & CF_TARGET) {
+			if (targetChanged)
+				binner::TargetChanged();
+			else
+				binner::DirtyState();
+		}
 		if (flags & CF_RASTER)
 			binner::DirtyState();
 		if (flags & CF_TRANSFORM)
@@ -1096,11 +1114,15 @@ void ProcessDLQueue() {
 			const u32 op = ReadListWord(list.pc);
 			const u32 cmd = op >> 24;
 			const u32 diff = op ^ gstate.cmdmem[cmd];
+			const bool targetCmd = diff && (cmdFlags[cmd] & CF_TARGET);
+			TargetKey oldTarget{};
+			if (targetCmd) oldTarget = CurrentTargetKey();
 			gstate.cmdmem[cmd] = op;
+			const bool targetChanged = targetCmd && oldTarget != CurrentTargetKey();
 			g_stats.commands++;
 			// Two CPU cycles (the GE runs at half the clock) per command.
 			cyclesExecuted += 2;
-			ExecuteOp(op, diff);
+			ExecuteOp(op, diff, targetChanged);
 			list.pc += 4;
 		}
 
