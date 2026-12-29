@@ -2,8 +2,8 @@
 
 The Android app packages the existing PSPC runtime as a JNI-loaded native library
 (`libpspc.so`). It does not reimplement the emulator in Java: boot, the kernel and HLE,
-the interpreter, the software renderer, media and networking all run in the same C++ code as
-the desktop builds.
+the interpreter, the software renderer, the GLES 3.1 hardware GE renderer, media and networking
+all run in the same C++ code as the desktop builds.
 
 ## Requirements
 
@@ -67,6 +67,16 @@ into the app-private data directory on first start.
 - **Video and presentation:** EGL/GLES2 over a `SurfaceView`, presenting the 480x272 guest
   framebuffer as an aspect-preserved RGBA texture. The renderer detaches before the surface is
   destroyed and reattaches when a new surface is provided.
+- **GE rendering:** a GLES 3.1 hardware backend (`src/gpu/hw/gles_backend.cpp`) renders into the
+  same R32UI integer framebuffer/depth textures and shared GE pixel shader as the desktop OpenGL
+  backend. An offscreen EGL pbuffer context owns the GPU state; a compute shader reads finished
+  surfaces back into guest VRAM, which the existing EGL/GLES2 surface presenter displays. Because
+  Android devices generally lack ordered fragment interlock, primitives are drawn one at a time
+  with shader-image memory barriers. Unsupported batches (for example overlapping framebuffer and
+  depth memory or ranges outside the target stride) are drawn synchronously by the CPU rasterizer.
+  If an ES 3.1 compute/context is unavailable, the runtime logs the error and falls back to the
+  software rasterizer (`PSPC_RENDERER_REQUIRE` makes that failure fatal for tests). The backend
+  reports its counters with `PSPC_GPU_STATS`.
 - **Audio:** AAudio output with a lock-free stereo ring buffer fed by the runtime mixer.
 - **Media:** `AMediaCodec` for MP3/AAC audio and H.264 video; `AImageDecoder` for JPEG and image
   decoding; `stb_truetype` with system fonts as the PPGE fallback.
@@ -90,14 +100,17 @@ into the app-private data directory on first start.
 - Plugin and desktop-launcher parity features (SEPlugins selection UI, server management, etc.)
   are not exposed on Android.
 - Only `arm64-v8a` and `x86_64` are built.
-- Without a hardware GE renderer, 3D-heavy games spend most of their time in the portable
-  software rasterizer; on the unaccelerated x86_64 emulator this is far slower than real time.
+- The GLES 3.1 GE renderer requires OpenGL ES 3.1 with compute shaders and image load/store;
+  devices without it fall back to the portable software rasterizer. Hardware rendering reads
+  results back to guest VRAM at sync/display rather than upscaling the presented image. On the
+  unaccelerated x86_64 emulator TCG still runs far slower than real time.
 
 ## Verification
 
-The debug and release APKs were built for both ABIs. On the API 35 x86_64 AVD, the release APK
-was used for the long real-game run; the debug variant also builds its native code with `-O2`.
-Verified on device:
+The debug and release APKs were built for both ABIs with the default GLES 3.1 renderer. On the
+API 35 x86_64 AVD, the software-only real-game run used the release APK and the GLES 3.1
+hardware verification used the debug APK; the debug variant also builds its native code with
+`-O2`. Verified on device:
 
 - cold start, bundled asset extraction and library scanning of the synthetic PBP and of a real
   UMD game image (`Syphon Filter: Combat Ops`, `NPUG80114`);
@@ -110,6 +123,19 @@ Verified on device:
   the game displayed the `Enter Profile Name` on-screen keyboard. F12 capture produced non-black
   2400x1080 screenshots of the title and profile-entry screens (over 100,000 non-black source
   pixels in the 480x272 guest frame);
+- GLES 3.1 hardware GE renderer: on the API 35 x86_64 AVD the device exposes OpenGL ES 3.1 through
+  ANGLE/Vulkan (`Android Emulator OpenGL ES Translator` on an NVIDIA RTX 4080 SUPER); the runtime
+  logged `[RUNTIME] Hardware GE renderer: gles` and HOST/GLES initialization. The real UMD game
+  rendered its automatic-save notice, `PRESS THE START BUTTON` title screen and `Enter Profile
+  Name` keyboard through the hardware backend. F12 capture again produced non-black 2400x1080
+  screenshots (about 124,000 and 113,000 non-black source pixels in the 480x272 guest frames), and
+  Start (`0x0008`) and Cross (`0x4000`) input advanced from the notice to title and profile entry;
+- GLES/software equivalence probe on device: a standalone NDK test linked the Android
+  `pspc_gpu_gles` and `pspc_gpu` libraries and rendered a 512x272 frame containing a color clear, a
+  32x32 RGBA texture with nearest filtering and an alpha-blended rectangle through the GLES 3.1
+  backend, then compared the full frame with the CPU reference: `diff=0/139264`, maximum channel
+  difference 0. The CPU fallback inside the backend was also exercised with an unsupported
+  depth-clear-without-depth-buffer batch and produced the same expected clear and rectangle colors;
 - input and audio: Start (`0x0008`) and Cross (`0x4000`) touch presses reached the runtime and
   were logged by the Android host (`Input buttons=...`), and Cross advanced the title screen to
   profile entry. AAudio started at 44100 Hz stereo, its host output callback consumed stereo
@@ -126,13 +152,16 @@ Verified on device:
 
 This AVD is the only available emulator image and the current user cannot read or write
 `/dev/kvm`, so TCG runs far slower than real time and guest threads can fall behind the 60 Hz
-VBlank stream. To reach the post-globe screens without a KVM AVD, triangle rasterization was
-temporarily bypassed through runtime debugging while the game logic advanced, then restored
-before the title and profile-entry frames were rendered and captured. Real-time progression
-still requires a KVM-accelerated AVD or a physical device; this is an emulator-speed limit, not
-an observed runtime defect.
+VBlank stream. During the hardware-renderer run, the guest `VSyncThread` priority was lowered in
+process memory through emulator debugging so the main thread could advance through the title
+screens; no source change was needed. The earlier software-only verification similarly bypassed
+triangle rasterization while advancing, then restored it before capturing the title and
+profile-entry frames. Real-time progression still requires a KVM-accelerated AVD or a physical
+device; this is an emulator-speed limit, not an observed runtime defect.
 
 On the desktop Linux build, the fixture-free CMake build and CTest suite passed (40/40 tests,
 with `pspc_decrypt_tests` excluded because it requires external M33 fixtures). The AOT pipeline
 tests discover the Ninja and CMake used to configure the build from `CMakeCache.txt`, so they
-pass with a minimal `PATH`.
+pass with a minimal `PATH`. The default (non-`--gles`) output of `tools/gl_shaders.py` is
+byte-identical to the previous `opengl_shaders.h`, and both Android debug and release APKs built
+successfully after the GLES backend was added.

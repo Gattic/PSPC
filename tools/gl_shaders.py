@@ -4,7 +4,10 @@
 Only the resource bindings, entry points and language syntax differ. Keep the GE
 arithmetic in one source; unsupported changes fail shader compilation in GPU tests.
 
-Usage: gl_shaders.py d3d11_shaders.cpp d3d11_geometry.cpp opengl_shaders.h
+Usage: gl_shaders.py d3d11_shaders.cpp d3d11_geometry.cpp opengl_shaders.h [--gles]
+
+With --gles, write the GLSL ES 3.10 dialect of the pixel shader for the Android
+GLES 3.1 backend instead of the OpenGL 4.5 dialect.
 """
 
 import pathlib
@@ -302,14 +305,138 @@ geometry = (
     + dialect(geo)
     + "\nvoid main() { ENTRY(gl_GlobalInvocationID); }\n"
 )
+# GLSL ES 3.10 has no implicit int/uint conversions, unlike desktop GLSL. Suffix
+# integer literals with u in the unsigned GE expressions, but keep the shader's
+# signed int arithmetic explicitly typed (the same source is compiled by D3D11
+# and desktop OpenGL, where these literals convert implicitly).
+ES_MIXED_LITERAL_LINES = {
+    "case 1: return 255 - other.rgb;": "case 1u: return 255 - other.rgb;",
+    "case 3: return 255 - src.aaa;": "case 3u: return 255 - src.aaa;",
+    "case 5: return 255 - dst.aaa;": "case 5u: return 255 - dst.aaa;",
+    "case 6: return 2 * src.aaa;": "case 6u: return 2 * src.aaa;",
+    "case 7: return 255 - 2 * src.aaa;": "case 7u: return 255 - 2 * src.aaa;",
+    "case 8: return 2 * dst.aaa;": "case 8u: return 2 * dst.aaa;",
+    "case 9: return 255 - 2 * dst.aaa;": "case 9u: return 255 - 2 * dst.aaa;",
+    "return int(((floatBitsToUint(v) >> 19) & 0x0FFF)) - 127 * 16;":
+        "return int(((floatBitsToUint(v) >> 19u) & 0x0FFFu)) - 127 * 16;",
+    "int texScale = max(int(((st.rtt >> 12) & 0x1F)), 1);":
+        "int texScale = max(int(((st.rtt >> 12u) & 0x1Fu)), 1);",
+    "int w = (1 << ((info >> 16) & 0xF)) * texScale, h = (1 << ((info >> 20) & 0xF)) * texScale;":
+        "int w = (1 << ((info >> 16u) & 0xFu)) * texScale, h = (1 << ((info >> 20u) & 0xFu)) * texScale;",
+    "filt = detail > 0 ? (st.texMode & 4) != 0 : (st.texMode & 8) != 0;":
+        "filt = detail > 0 ? (st.texMode & 4u) != 0u : (st.texMode & 8u) != 0u;",
+}
+ES_SIGNED_LITERAL_LINES = {
+    "ivec3 ts = ((2 * src.rgb + 1) * (2 * abs(sf) + 1)) >> 10;",
+    "ivec3 td = ((2 * dst.rgb + 1) * (2 * abs(df) + 1)) >> 10;",
+    "if (v >= size - 1)",
+    "return min(size - 1, limit);",
+    "return max(v, 0);",
+    "int period = min(size, limit + 1);",
+    "if ((period & (period - 1)) == 0)",
+    "return v & (period - 1);",
+    "uint magnitude = v < 0 ? 0u - uint(v) : uint(v);",
+    "return v < 0 && r != 0 ? period - r : r;",
+    "return (a * uint((16 - f)) + b * uint(f)) >> 4;",
+    "int base = TexelFixed(st * float(size) * 16.0) - 8;",
+    "frac = base & 0x0F;",
+    "int hi = size > limit + 1 ? limit : size - 1;",
+    "c0 = max(min(base, hi), 0);",
+    "c1 = max(min(base + 1, hi), 0);",
+    "c1 = c0 + 1;",
+    "if (c1 == min(size, limit + 1)) c1 = 0;",
+    "int limit = 512 * texScale - 1;",
+    "if (levelFrac != 0)",
+    "c0 = Lerp16(c0, SampleLevel(st, s, t, level + 1, bilinear), levelFrac);",
+    "int detail = 0;",
+    "detail = 16 + st.lodSlopeLog - GELog16(q);",
+    "level = 0;",
+    "levelFrac = 0;",
+    "if (detail > 0 && maxLevel > 0) {",
+    "int level8 = min(detail, maxLevel * 16);",
+    "level8 += 8;",
+    "levelFrac = mipFilt ? (level8 & 0xF) : 0;",
+    "o.rgb = ((p.rgb + 1) * t.rgb * (dbl ? 2 : 1)) / 256;",
+    "o.a = rgba ? ((p.a + 1) * t.a / 256) : p.a;",
+    "int a = t.a, inva = 255 - t.a;",
+    "ivec3 sum = (p.rgb + 1) * inva + (t.rgb + 1) * a;",
+    "o.rgb = dbl ? sum / 128 : sum / 256;",
+    "o.rgb = dbl ? t.rgb * 2 : t.rgb;",
+    "ivec3 sum = (255 - t.rgb) * p.rgb + t.rgb * env + 255;",
+    "o.rgb = dbl ? (p.rgb + t.rgb) * 2 : p.rgb + t.rgb;",
+    "int z = clamp(int(floor(i.zf.x + 0.002)), 0, 65535);",
+    "ivec4 prim = clamp(ivec4(floor(i.c0 + 0.002)), 0, 255);",
+    "ivec3 sec = clamp(ivec3(floor(i.c1 + 0.002)), 0, 255);",
+    "sec *= 2;",
+    "c = clamp(o, 0, 255);",
+    "c = clamp(ivec4(prim.rgb + sec, prim.a), 0, 255);",
+    "int fog = clamp(int(floor(i.zf.y + 0.002)), 0, 255);",
+    "c.rgb = (c.rgb * fog + Unpack3(st.fogColor) * (255 - fog) + 255) / 256;",
+    "int dith = 0;",
+    "uvec3 q3 = uvec3(clamp(rgb + dith, 0, 255));",
+}
+
+
+def es_integer_literals(text):
+    def suffix(line):
+        def literal(m):
+            start, end, token = m.start(), m.end(), m.group(1)
+            before = line[start - 1] if start > 0 else ""
+            after = line[end] if end < len(line) else ""
+            if before == "." or after == "." or after in ("u", "U"):
+                return m.group(0)
+            return token + "u"
+
+        return re.sub(r"(?<![.\w])(0[xX][0-9a-fA-F]+|\d+)(?![.\w])", literal, line)
+
+    out = []
+    for line in text.splitlines(True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        stripped = body.strip()
+        if stripped in ES_MIXED_LITERAL_LINES:
+            fixed = ES_MIXED_LITERAL_LINES[stripped]
+            indent = body[: len(body) - len(body.lstrip())]
+            out.append(indent + fixed + ending)
+        elif stripped in ES_SIGNED_LITERAL_LINES:
+            out.append(line)
+        elif stripped.startswith(("#if", "#elif")) or "layout(" in stripped:
+            out.append(line)
+        else:
+            out.append(suffix(line))
+    return "".join(out)
+
+
+gles = "--gles" in sys.argv[4:]
+if gles:
+    # GLSL ES 3.10: no noperspective interpolation; explicitly qualify sampler
+    # and image uniforms as highp so 32-bit texel values and coordinates survive
+    # on mobile GPUs (the fragment preamble also sets highp float/int defaults).
+    es_fragment = (
+        es_integer_literals(fragment)
+        .replace("in noperspective ", "in ")
+        .replace("layout(binding=0) uniform usampler2D tex;", "layout(binding=0) uniform highp usampler2D tex;")
+        .replace("layout(binding=1) uniform usampler2D rttTex;", "layout(binding=1) uniform highp usampler2D rttTex;")
+        .replace(
+            "layout(r32ui, binding=0) coherent uniform uimage2D fbuf;",
+            "layout(r32ui, binding=0) coherent uniform highp uimage2D fbuf;",
+        )
+        .replace(
+            "layout(r32ui, binding=1) coherent uniform uimage2D zbuf;",
+            "layout(r32ui, binding=1) coherent uniform highp uimage2D zbuf;",
+        )
+    )
+    entries = [("kGLPixel", es_fragment)]
+else:
+    entries = [
+        ("kGLPixel", fragment),
+        ("kGLUpscale", upscale),
+        ("kGLCompute", compute),
+        ("kGLDisplay", display),
+        ("kGLGeometry", geometry),
+    ]
 output = "// Generated by tools/gl_shaders.py; do not edit.\n#pragma once\nnamespace gpu::hw {\n"
-for name, text in [
-    ("kGLPixel", fragment),
-    ("kGLUpscale", upscale),
-    ("kGLCompute", compute),
-    ("kGLDisplay", display),
-    ("kGLGeometry", geometry),
-]:
+for name, text in entries:
     output += "inline const char " + name + '[] = R"GLSL(' + text + ')GLSL";\n'
 output += "}\n"
 p = pathlib.Path(sys.argv[3])

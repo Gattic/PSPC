@@ -80,7 +80,7 @@ void RunGame(std::string file, std::string memstick, std::string flash0, std::st
 	base.bootFd = fileFd;
 	base.headless = false;
 	base.aot = false;  // Android builds run interpreted; native modules need the host compiler.
-	base.renderer = "software";
+	base.renderer = "gles";  // GLES 3.1 hardware GE renderer; falls back to software when unavailable.
 	base.memstickDir = memstick;
 	base.flash0Dir = flash0;
 	base.flash1Dir = flash1;

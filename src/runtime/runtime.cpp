@@ -49,6 +49,9 @@
 #if PSPC_HAVE_GPU_GL
 #include "gpu/hw/opengl_backend.h"
 #endif
+#if PSPC_HAVE_GPU_GLES
+#include "gpu/hw/gles_backend.h"
+#endif
 #if PSPC_HAVE_GPU_HW
 #include "gpu/hw/d3d11_backend.h"
 #endif
@@ -367,6 +370,24 @@ void SetUpRenderer(const Options &o) {
 			if (gl.window) host::SetFramePresenter([](const u32 *px, int w, int h, int stride) {
 				return g_renderBackend && g_renderBackend->PresentImage(px, w, h, stride);
 			});
+		}
+		gpu::SetRenderBackend(g_renderBackend.get());
+		return;
+	}
+#endif
+#if PSPC_HAVE_GPU_GLES
+	if (name == "gles" || name == "opengl") {
+		if (!g_renderBackend) {
+			gpu::hw::GLESOptions gl;
+			gl.textureFilter = o.textureFilter == "nearest" ? 1 : o.textureFilter == "linear" ? 2 : 0;
+			std::string error;
+			g_renderBackend = gpu::hw::CreateGLESBackend(gl, &error);
+			if (!g_renderBackend) {
+				if (getenv("PSPC_RENDERER_REQUIRE")) Fatal("GLES renderer unavailable: %s", error.c_str());
+				LOGW("RUNTIME", "GLES renderer unavailable (%s); using software", error.c_str());
+				return;
+			}
+			LOGI("RUNTIME", "Hardware GE renderer: %s", g_renderBackend->Name());
 		}
 		gpu::SetRenderBackend(g_renderBackend.get());
 		return;

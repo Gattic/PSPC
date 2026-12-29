@@ -44,7 +44,7 @@ add_library(pspc_runtime STATIC
 target_include_directories(pspc_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(pspc_runtime PUBLIC pspc_sem pspc_loader pspc_fs pspc_net pspc_common)
 if(ANDROID)
-	target_link_libraries(pspc_runtime PUBLIC android log EGL GLESv2 aaudio)
+	target_link_libraries(pspc_runtime PUBLIC android log EGL GLESv3 aaudio)
 elseif(WIN32)
 	target_link_libraries(pspc_runtime PUBLIC SDL2::SDL2)
 	target_link_libraries(pspc_runtime PRIVATE winmm)
@@ -64,6 +64,11 @@ endif()
 if(TARGET pspc_gpu_gl)
 	target_link_libraries(pspc_runtime PUBLIC pspc_gpu_gl)
 	target_compile_definitions(pspc_runtime PUBLIC PSPC_HAVE_GPU_GL=1)
+endif()
+
+if(TARGET pspc_gpu_gles)
+	target_link_libraries(pspc_runtime PUBLIC pspc_gpu_gles)
+	target_compile_definitions(pspc_runtime PUBLIC PSPC_HAVE_GPU_GLES=1)
 endif()
 
 # pspc_version.h: the version in CMakeLists.txt, for the programs and their resources.
