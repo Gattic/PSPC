@@ -62,6 +62,30 @@ TEST(gpu_math_rowsum_simd_matches_scalar) {
 	CHECK_EQ(mismatches, 0);
 }
 
+TEST(gpu_math_dot3_and_normalize_simd_match_scalar) {
+	int mismatches = 0;
+	for (int iter = 0; iter < 200000; ++iter) {
+		float a[3], b[3];
+		for (int i = 0; i < 3; ++i) {
+			a[i] = RandFloat(false);
+			b[i] = RandFloat(false);
+		}
+		if (FloatBits(GEDot3(a, b)) != FloatBits(GEDot3Scalar(a, b)))
+			mismatches++;
+		float va[3] = {a[0], a[1], a[2]};
+		float vb[3] = {a[0], a[1], a[2]};
+		const float d2 = GEDot3Scalar(a, a);
+		const float la = GENormalize3(va, d2);
+		const float lb = GENormalize3Scalar(vb, d2);
+		if (FloatBits(la) != FloatBits(lb))
+			mismatches++;
+		for (int i = 0; i < 3; ++i)
+			if (FloatBits(va[i]) != FloatBits(vb[i]))
+				mismatches++;
+	}
+	CHECK_EQ(mismatches, 0);
+}
+
 TEST(gpu_math_recip_and_add) {
 	CHECK_EQ(GERecip(1.0f), 1.0f);
 	CHECK_EQ(GERecip(2.0f), 0.5f);

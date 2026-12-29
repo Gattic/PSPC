@@ -78,6 +78,66 @@ inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
 	}
 }
 
+// a/b are the three operands of GEDot3 (each truncated to float24 here). Computes the three
+// GEProduct terms in parallel; GERowSum then combines them exactly like the scalar path.
+inline void GEProducts3x4(const float a[3], const float b[3], GERowTerm out[3]) {
+	alignas(16) u32 ab[4] = {FloatBits(a[0]) & 0xFFFFFF00u, FloatBits(a[1]) & 0xFFFFFF00u,
+	                         FloatBits(a[2]) & 0xFFFFFF00u, 0};
+	alignas(16) u32 bb[4] = {FloatBits(b[0]) & 0xFFFFFF00u, FloatBits(b[1]) & 0xFFFFFF00u,
+	                         FloatBits(b[2]) & 0xFFFFFF00u, 0};
+	const __m128i va = _mm_load_si128((const __m128i *)ab);
+	const __m128i vb = _mm_load_si128((const __m128i *)bb);
+	const __m128i mantMask = _mm_set1_epi32(0x007FFFFF);
+	const __m128i implicit = _mm_set1_epi32(0x00800000);
+	const __m128i ma = _mm_or_si128(_mm_and_si128(va, mantMask), implicit);
+	const __m128i mb = _mm_or_si128(_mm_and_si128(vb, mantMask), implicit);
+	const __m128i p02 = _mm_srli_epi64(_mm_mul_epu32(ma, mb), 31);
+	const __m128i p1 = _mm_srli_epi64(_mm_mul_epu32(_mm_srli_epi64(ma, 32), _mm_srli_epi64(mb, 32)), 31);
+	const __m128i ea = _mm_and_si128(_mm_srli_epi32(va, 23), _mm_set1_epi32(0xFF));
+	const __m128i eb = _mm_and_si128(_mm_srli_epi32(vb, 23), _mm_set1_epi32(0xFF));
+	const __m128i none = _mm_or_si128(_mm_cmpeq_epi32(ea, _mm_setzero_si128()),
+	                                  _mm_cmpeq_epi32(eb, _mm_setzero_si128()));
+	const __m128i sign = _mm_and_si128(_mm_xor_si128(va, vb), _mm_set1_epi32((int)0x80000000u));
+	alignas(16) u32 p02v[4], p1v[4], eav[4], ebv[4], nonev[4], signv[4];
+	_mm_store_si128((__m128i *)p02v, p02);
+	_mm_store_si128((__m128i *)p1v, p1);
+	_mm_store_si128((__m128i *)eav, ea);
+	_mm_store_si128((__m128i *)ebv, eb);
+	_mm_store_si128((__m128i *)nonev, none);
+	_mm_store_si128((__m128i *)signv, sign);
+	auto lane = [&](int i, u32 product) {
+		if (nonev[i] != 0) {
+			out[i] = {0, INT_MIN};
+			return;
+		}
+		int32_t m = (int32_t)product;
+		if (signv[i] != 0) m = -m;
+		out[i] = {m, (int)eav[i] + (int)ebv[i] - 269};
+	};
+	lane(0, p02v[0]);
+	lane(1, p1v[0]);
+	lane(2, p02v[2]);
+}
+
+inline float GEDot3SIMD(const float *a, const float *b) {
+	GERowTerm terms[3];
+	GEProducts3x4(a, b, terms);
+	return GERowSum(terms, 3);
+}
+
+inline float GENormalize3SIMD(float *v, float d2) {
+	if (!(d2 > 0.0f) || !std::isfinite(d2))
+		return 0.0f;
+	const float r = GERsqrt(d2);
+	const float in[3] = {v[0], v[1], v[2]};
+	const float rr[3] = {r, r, r};
+	GERowTerm terms[3];
+	GEProducts3x4(in, rr, terms);
+	for (int i = 0; i < 3; ++i)
+		v[i] = GERowSum(&terms[i], 1);
+	return ProductToFloat24((double)d2 * r);
+}
+
 #else
 template <int count>
 inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
@@ -87,6 +147,24 @@ inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
 			col[k] = b[k][c];
 		out[c] = GERow(a, col, count);
 	}
+}
+
+inline float GEDot3SIMD(const float *a, const float *b) {
+	GERowTerm terms[3];
+	for (int i = 0; i < 3; ++i)
+		terms[i] = GEProduct(TruncateToFloat24(a[i]), TruncateToFloat24(b[i]));
+	return GERowSum(terms, 3);
+}
+
+inline float GENormalize3SIMD(float *v, float d2) {
+	if (!(d2 > 0.0f) || !std::isfinite(d2))
+		return 0.0f;
+	const float r = GERsqrt(d2);
+	for (int i = 0; i < 3; ++i) {
+		const GERowTerm t = GEProduct(TruncateToFloat24(v[i]), r);
+		v[i] = GERowSum(&t, 1);
+	}
+	return ProductToFloat24((double)d2 * r);
 }
 #endif
 

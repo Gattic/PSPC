@@ -101,6 +101,55 @@ static inline float ReadRawWeight(const u8 *p, int fmt, int i) {
 	}
 }
 
+template <int Fmt>
+static inline void ReadSigned3(const u8 *p, float out[3]) {
+	if constexpr (Fmt == 1) {
+		out[0] = ((const s8 *)p)[0] * (1.0f / 128.0f);
+		out[1] = ((const s8 *)p)[1] * (1.0f / 128.0f);
+		out[2] = ((const s8 *)p)[2] * (1.0f / 128.0f);
+	} else if constexpr (Fmt == 2) {
+		out[0] = (s16)ReadU16(p) * (1.0f / 32768.0f);
+		out[1] = (s16)ReadU16(p + 2) * (1.0f / 32768.0f);
+		out[2] = (s16)ReadU16(p + 4) * (1.0f / 32768.0f);
+	} else if constexpr (Fmt == 3) {
+		out[0] = ReadF32(p);
+		out[1] = ReadF32(p + 4);
+		out[2] = ReadF32(p + 8);
+	} else {
+		out[0] = out[1] = out[2] = 0.0f;
+	}
+}
+
+template <int Fmt>
+static inline void ReadUnsigned2(const u8 *p, float out[2]) {
+	if constexpr (Fmt == 1) {
+		out[0] = p[0] * (1.0f / 128.0f);
+		out[1] = p[1] * (1.0f / 128.0f);
+	} else if constexpr (Fmt == 2) {
+		out[0] = ReadU16(p) * (1.0f / 32768.0f);
+		out[1] = ReadU16(p + 2) * (1.0f / 32768.0f);
+	} else if constexpr (Fmt == 3) {
+		out[0] = ReadF32(p);
+		out[1] = ReadF32(p + 4);
+	} else {
+		out[0] = out[1] = 0.0f;
+	}
+}
+
+template <int Fmt>
+static inline void ReadWeights(const u8 *p, int count, float out[8]) {
+	for (int i = 0; i < count; ++i) {
+		if constexpr (Fmt == 1)
+			out[i] = p[i] * (1.0f / 128.0f);
+		else if constexpr (Fmt == 2)
+			out[i] = ReadU16(p + 2 * i) * (1.0f / 32768.0f);
+		else if constexpr (Fmt == 3)
+			out[i] = ReadF32(p + 4 * i);
+		else
+			out[i] = 0.0f;
+	}
+}
+
 static inline u32 ReadColor(const u8 *p, int col) {
 	switch (col) {
 	case 4: return RGB565ToRGBA8888(ReadU16(p));
@@ -156,6 +205,12 @@ void DecodeVertex(const VertexFormat &fmt, const u8 *base, int index, SimpleVert
 			case 2: out->uv[0] = ReadU16(p); out->uv[1] = ReadU16(p + 2); break;
 			case 3: out->uv[0] = ReadF32(p); out->uv[1] = ReadF32(p + 4); break;
 			}
+		} else if (!morph) {
+			switch (fmt.tc) {
+			case 1: ReadUnsigned2<1>(in + fmt.tcoff, out->uv); break;
+			case 2: ReadUnsigned2<2>(in + fmt.tcoff, out->uv); break;
+			case 3: ReadUnsigned2<3>(in + fmt.tcoff, out->uv); break;
+			}
 		} else {
 			for (int c = 0; c < 2; ++c)
 				out->uv[c] = component(fmt.tcoff, c, [&](const u8 *p, int i) { return ReadRawWeight(p, fmt.tc, i); });
@@ -168,10 +223,18 @@ void DecodeVertex(const VertexFormat &fmt, const u8 *base, int index, SimpleVert
 		if (fmt.morphcount > 1 && fmt.col >= 4) {
 			if (!fmt.through) {
 				// Per channel expanded to 8 bits, morphed, floored.
+				u32 colors[8];
+				for (int k = 0; k < fmt.morphcount; ++k)
+					colors[k] = ReadColor(in + k * fmt.onesize + fmt.coloff, fmt.col);
 				for (int c = 0; c < 4; ++c) {
-					const float ch = GEMorphComponent(fmt, in, fmt.coloff, c, morphWeights, [&](const u8 *p, int i) {
-						return (float)((ReadColor(p, fmt.col) >> (8 * i)) & 0xFF);
-					});
+					float ch = 0.0f;
+					for (int k = 0; k < fmt.morphcount; ++k) {
+						const float v = TruncateToFloat24((float)((colors[k] >> (8 * c)) & 0xFF));
+						const float w = TruncateToFloat24(morphWeights[k]);
+						const float term = v == 0.0f || w == 0.0f ? 0.0f : ProductToFloat24((double)v * w);
+						if (term != 0.0f)
+							ch = ch == 0.0f ? term : TruncateToFloat24(GEAdd(ch, term));
+					}
 					out->color |= (u32)std::clamp((int)std::floor(ch), 0, 255) << (8 * c);
 				}
 			} else {
@@ -193,8 +256,16 @@ void DecodeVertex(const VertexFormat &fmt, const u8 *base, int index, SimpleVert
 	float nrm[3] = { 0.0f, 0.0f, 0.0f };
 	float pos[3] = { 0.0f, 0.0f, 0.0f };
 	if (fmt.nrm) {
-		for (int c = 0; c < 3; ++c)
-			nrm[c] = component(fmt.nrmoff, c, [&](const u8 *p, int i) { return ReadRawComponent(p, fmt.nrm, i); });
+		if (!morph) {
+			switch (fmt.nrm) {
+			case 1: ReadSigned3<1>(in + fmt.nrmoff, nrm); break;
+			case 2: ReadSigned3<2>(in + fmt.nrmoff, nrm); break;
+			case 3: ReadSigned3<3>(in + fmt.nrmoff, nrm); break;
+			}
+		} else {
+			for (int c = 0; c < 3; ++c)
+				nrm[c] = component(fmt.nrmoff, c, [&](const u8 *p, int i) { return ReadRawComponent(p, fmt.nrm, i); });
+		}
 	}
 	if (fmt.through) {
 		const u8 *p = in + fmt.posoff;
@@ -216,6 +287,17 @@ void DecodeVertex(const VertexFormat &fmt, const u8 *base, int index, SimpleVert
 			// 8-bit positions decode to 0 in through mode.
 			break;
 		}
+	} else if (!morph) {
+		switch (fmt.pos) {
+		case 1: ReadSigned3<1>(in + fmt.posoff, pos); break;
+		case 2: ReadSigned3<2>(in + fmt.posoff, pos); break;
+		case 3: ReadSigned3<3>(in + fmt.posoff, pos); break;
+		}
+		if (fmt.pos == 3) {
+			for (int c = 0; c < 3; ++c)
+				if (!std::isfinite(pos[c]))
+					pos[c] = std::isnan(pos[c]) ? 0.0f : (pos[c] > 0 ? FLT_MAX : -FLT_MAX);
+		}
 	} else {
 		for (int c = 0; c < 3; ++c) {
 			pos[c] = component(fmt.posoff, c, [&](const u8 *p, int i) { return ReadRawComponent(p, fmt.pos, i); });
@@ -228,8 +310,18 @@ void DecodeVertex(const VertexFormat &fmt, const u8 *base, int index, SimpleVert
 		// Skinning as the GE does it (gpu/probe exp68, exp70, exp71): each bone scaled by its weight, every
 		// entry a float24 product, one accumulator through all bones in order: translation, then x, y, z.
 		float weights[8];
-		for (int b = 0; b < fmt.nweights; ++b)
-			weights[b] = TruncateToFloat24(component(fmt.weightoff, b, [&](const u8 *p, int i) { return ReadRawWeight(p, fmt.weighttype, i); }));
+		if (!morph) {
+			switch (fmt.weighttype) {
+			case 1: ReadWeights<1>(in + fmt.weightoff, fmt.nweights, weights); break;
+			case 2: ReadWeights<2>(in + fmt.weightoff, fmt.nweights, weights); break;
+			case 3: ReadWeights<3>(in + fmt.weightoff, fmt.nweights, weights); break;
+			}
+			for (int b = 0; b < fmt.nweights; ++b)
+				weights[b] = TruncateToFloat24(weights[b]);
+		} else {
+			for (int b = 0; b < fmt.nweights; ++b)
+				weights[b] = TruncateToFloat24(component(fmt.weightoff, b, [&](const u8 *p, int i) { return ReadRawWeight(p, fmt.weighttype, i); }));
+		}
 		float accPos[3] = { 0.0f, 0.0f, 0.0f }, accNrm[3] = { 0.0f, 0.0f, 0.0f };
 		for (int b = 0; b < fmt.nweights; ++b) {
 			const float w = weights[b];

@@ -325,11 +325,18 @@ What went in:
     measurements.
 - **Work, measured stage by stage with `PSPC_GPU_STATS`:**
   - (a) Bit-exact SIMD versions of `GERowSum4`, `GEDot3`, `GENormalize3` and the lighting loop.
-    The exact path stays the definition: compare the two on every vertex in a test build.
+    Done for the math helpers: `GERowSum4` was already SSE2; `GEDot3` and `GENormalize3` now use
+    SSE2 product lanes with the scalar `GERowSum`, with scalar fallbacks on other hosts and a
+    random bit-exact comparison test (`gpu_math_dot3_and_normalize_simd_match_scalar`). The
+    per-vertex lighting loop itself remains scalar: its four lights have divergent enabled, spot
+    and directional paths, and its retail-scene timing/checkpoint gate needs the unavailable game
+    images.
   - (b) Vertex decoding specialised per vertex format: templates per format, instead of decoding
-    field by field.
+    field by field. Done for static vertices in `vertex.cpp`: format reads are dispatched once per
+    field to templated 3-component/2-component/weight readers, and morph color reads decode each
+    frame once; `test_gpu_vertex.cpp` covers through, transform, morph and skinning cases.
   - (c) Transform of large indexed draws in parallel chunks. `ReadVertex` already pre-transforms
-    into a cache.
+    into a cache (superseded by the parallel transform across draws above).
   - (d) `binner::Flush` on `TargetChanged`: avoid flushes when the target doesn't really change.
     Done in `ge_core.cpp`/`binner.cpp`: a target command whose unpacked framebuffer/depth target
     fields are unchanged no longer flushes the pending batch. Retail-scene timing and checkpoint
