@@ -86,6 +86,47 @@ TEST(gpu_math_dot3_and_normalize_simd_match_scalar) {
 	CHECK_EQ(mismatches, 0);
 }
 
+TEST(gpu_math_lighting_color_simd_matches_scalar) {
+	int mismatches = 0;
+	for (int iter = 0; iter < 200000; ++iter) {
+		int a[4], b[4], out[4], ref[4], add[4], addRef[4];
+		for (int i = 0; i < 4; ++i) {
+			a[i] = (int)(Rand() % 512);
+			b[i] = (int)(Rand() % 512);
+			add[i] = (int)(Rand() % 65536);
+		}
+		Int4MulShift10(a, b, out);
+		for (int i = 0; i < 4; ++i) {
+			ref[i] = (a[i] * b[i]) >> 10;
+			addRef[i] = add[i] + ref[i];
+			if (out[i] != ref[i])
+				mismatches++;
+		}
+		AddInt4(add, out);
+		for (int i = 0; i < 4; ++i)
+			if (add[i] != addRef[i])
+				mismatches++;
+		const u32 rgba = Rand();
+		int factors[4], factorRef[4];
+		Int4FromBytes2Plus1(rgba, factors);
+		for (int i = 0; i < 4; ++i) {
+			factorRef[i] = (int)((rgba >> (8 * i)) & 0xFF) * 2 + 1;
+			if (factors[i] != factorRef[i])
+				mismatches++;
+		}
+		const int channels[4] = {(int)(Rand() % 1024) - 256, (int)(Rand() % 256),
+		                         (int)(Rand() % 1024) - 100, (int)(Rand() % 1024) + 100};
+		u32 packedRef = 0;
+		for (int i = 0; i < 4; ++i) {
+			int v = channels[i] < 0 ? 0 : (channels[i] > 255 ? 255 : channels[i]);
+			packedRef |= (u32)v << (8 * i);
+		}
+		if (PackClampedBytes4(channels) != packedRef)
+			mismatches++;
+	}
+	CHECK_EQ(mismatches, 0);
+}
+
 TEST(gpu_math_recip_and_add) {
 	CHECK_EQ(GERecip(1.0f), 1.0f);
 	CHECK_EQ(GERecip(2.0f), 0.5f);

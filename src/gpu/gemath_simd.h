@@ -138,6 +138,40 @@ inline float GENormalize3SIMD(float *v, float d2) {
 	return ProductToFloat24((double)d2 * r);
 }
 
+// Four lighting color channels at once: (a[i] * b[i]) >> 10, for non-negative values.
+inline void Int4MulShift10(const int a[4], const int b[4], int out[4]) {
+	const __m128i va = _mm_loadu_si128((const __m128i *)a);
+	const __m128i vb = _mm_loadu_si128((const __m128i *)b);
+	const __m128i p02 = _mm_srli_epi64(_mm_mul_epu32(va, vb), 10);
+	const __m128i p13 = _mm_srli_epi64(_mm_mul_epu32(_mm_srli_epi64(va, 32), _mm_srli_epi64(vb, 32)), 10);
+	const __m128i lo = _mm_unpacklo_epi32(p02, p13);
+	const __m128i hi = _mm_unpackhi_epi32(p02, p13);
+	_mm_storeu_si128((__m128i *)out, _mm_unpacklo_epi64(lo, hi));
+}
+
+inline void AddInt4(int acc[4], const int v[4]) {
+	const __m128i a = _mm_loadu_si128((const __m128i *)acc);
+	const __m128i b = _mm_loadu_si128((const __m128i *)v);
+	_mm_storeu_si128((__m128i *)acc, _mm_add_epi32(a, b));
+}
+
+// A RGBA8888 byte quad expanded to the GE's four lighting color factors 2c + 1.
+inline void Int4FromBytes2Plus1(u32 rgba, int out[4]) {
+	const __m128i v = _mm_cvtsi32_si128((int)rgba);
+	const __m128i bytes = _mm_unpacklo_epi8(v, _mm_setzero_si128());
+	const __m128i ints = _mm_unpacklo_epi16(bytes, _mm_setzero_si128());
+	const __m128i factors = _mm_add_epi32(_mm_slli_epi32(ints, 1), _mm_set1_epi32(1));
+	_mm_storeu_si128((__m128i *)out, factors);
+}
+
+// Clamp four signed channels to 0..255 and pack them as a little-endian RGBA8888 word.
+inline u32 PackClampedBytes4(const int c[4]) {
+	const __m128i v = _mm_loadu_si128((const __m128i *)c);
+	const __m128i words = _mm_packs_epi32(v, v);
+	const __m128i bytes = _mm_packus_epi16(words, words);
+	return (u32)_mm_cvtsi128_si32(bytes);
+}
+
 #else
 template <int count>
 inline void GERowSum4(const float a[4], const float b[][4], float out[4]) {
@@ -165,6 +199,28 @@ inline float GENormalize3SIMD(float *v, float d2) {
 		v[i] = GERowSum(&t, 1);
 	}
 	return ProductToFloat24((double)d2 * r);
+}
+
+inline void Int4MulShift10(const int a[4], const int b[4], int out[4]) {
+	for (int i = 0; i < 4; ++i)
+		out[i] = (a[i] * b[i]) >> 10;
+}
+
+inline void AddInt4(int acc[4], const int v[4]) {
+	for (int i = 0; i < 4; ++i)
+		acc[i] += v[i];
+}
+
+inline void Int4FromBytes2Plus1(u32 rgba, int out[4]) {
+	for (int i = 0; i < 4; ++i)
+		out[i] = (int)((rgba >> (8 * i)) & 0xFF) * 2 + 1;
+}
+
+inline u32 PackClampedBytes4(const int c[4]) {
+	u32 r = 0;
+	for (int i = 0; i < 4; ++i)
+		r |= (u32)std::clamp(c[i], 0, 255) << (8 * i);
+	return r;
 }
 #endif
 
