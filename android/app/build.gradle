@@ -33,7 +33,10 @@ android {
         externalNativeBuild {
             cmake {
                 arguments '-DPSPC_BUILD_RUNTIME=ON', '-DPSPC_BUILD_TESTS=OFF'
-                cppFlags '-std=c++20'
+                // Android's Debug CMake build type defaults to -O0, which makes the software
+                // rasterizer and interpreter unusably slow on emulators; keep debug symbols but
+                // optimize native code for every variant.
+                cppFlags '-std=c++20 -O2'
             }
         }
     }
