@@ -67,6 +67,7 @@ s16 *g_ring = nullptr;
 std::atomic<u32> g_ringRead{0}, g_ringWrite{0};
 AAudioStream *g_audio = nullptr;
 std::atomic<bool> g_audioRunning{false};
+std::atomic<u64> g_audioFramesConsumed{0};
 
 aaudio_data_callback_result_t AudioCallback(AAudioStream *, void *, void *audioData, int32_t numFrames) {
 	s16 *out = (s16 *)audioData;
@@ -87,6 +88,7 @@ aaudio_data_callback_result_t AudioCallback(AAudioStream *, void *, void *audioD
 	}
 	if (take < (u32)numFrames) memset(out + (size_t)take * 2, 0, (size_t)((u32)numFrames - take) * 4);
 	g_ringRead.store(read + take, std::memory_order_release);
+	g_audioFramesConsumed.fetch_add(take, std::memory_order_relaxed);
 	return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -109,9 +111,12 @@ void OpenAudio() {
 	g_ring = new s16[(size_t)kRingFrames * 2]();
 	g_ringRead.store(0);
 	g_ringWrite.store(0);
+	g_audioFramesConsumed.store(0);
 	g_audio = stream;
 	AAudioStream_requestStart(stream);
 	g_audioRunning.store(true);
+	LOGI("HOST", "AAudio stream started: %d Hz, %d channels", AAudioStream_getSampleRate(stream),
+	     AAudioStream_getChannelCount(stream));
 }
 
 void CloseAudio() {
@@ -123,6 +128,8 @@ void CloseAudio() {
 	}
 	delete[] g_ring;
 	g_ring = nullptr;
+	LOGI("HOST", "AAudio stream stopped: %llu stereo frames consumed",
+	     (unsigned long long)g_audioFramesConsumed.load(std::memory_order_relaxed));
 }
 
 // ---------------------------------------------------------------- EGL renderer
@@ -237,7 +244,9 @@ struct GlState {
 		window = next;
 		width = ANativeWindow_getWidth(next);
 		height = ANativeWindow_getHeight(next);
-		return InitGl();
+		if (!InitGl()) return false;
+		LOGI("HOST", "EGL surface attached: %dx%d", width, height);
+		return true;
 	}
 
 	void Detach() {
@@ -566,9 +575,10 @@ void SetWindow(ANativeWindow *window) {
 }
 
 void SetInput(u32 buttons, int lx, int ly) {
-	host::g_buttons.store(buttons);
 	host::g_lx.store(std::clamp(lx, 0, 255));
 	host::g_ly.store(std::clamp(ly, 0, 255));
+	if (host::g_buttons.exchange(buttons) != buttons)
+		LOGI("ANDROID", "Input buttons=0x%04x lx=%d ly=%d", buttons, lx, ly);
 }
 
 void SetVolumeLive(int volume) { host::g_volume.store(std::clamp(volume, 0, 100)); }

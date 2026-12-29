@@ -587,7 +587,12 @@ void SetThreads(int count) {
 	int n = count;
 	if (n <= 0) {
 		const int hw = (int)std::thread::hardware_concurrency();
+#ifdef __ANDROID__
+		// The app owns the foreground process; leave one core for the EGL presenter and audio.
+		n = std::clamp(hw - 1, 1, 12);
+#else
 		n = std::clamp(hw - 2, 1, 12);
+#endif
 	}
 	if (pool.Workers() != n - 1)
 		pool.Start(n - 1);
