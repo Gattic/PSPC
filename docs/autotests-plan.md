@@ -419,14 +419,11 @@ Several `media_mpeg.cpp` fixes:
 - **InitAu:** writes the buffer address and an esSize of 0; the stream number is kept elsewhere.
 - **GetAtracAu with no data:** returns 0 pts/dts and 0 size, and doesn't yield.
 - **AtracDecode with an empty AU:** yields and returns 807f00fd.
-- **GetAvcAu:** takes a real AU:
-  - size from AUD to AUD;
-  - pts/dts only when the AU starts a PES with a PTS;
-  - attr from nal_ref_idc.
-
-  This is the L part.
-- **AvcDecode:** zeroes esSize and keeps the pts.
-- **RingbufferAvailableSize:** counts packs as AUs are consumed.
+- **GetAvcAu (done):** takes a real AU: `VideoDemux::PeekAccessUnit` reports size from AUD to AUD,
+  pts/dts only when the AU starts a PES with a PTS, and attr from nal_ref_idc without consuming
+  the AU the decoder will step.
+- **AvcDecode:** zeroes esSize and keeps the pts (already present).
+- **RingbufferAvailableSize:** counts packs as AUs are consumed (already present).
 - **Flush:** yields.
 - **RegistStream:** returns `AlignUp(data, 64) + 0x12C0`.
 
@@ -435,8 +432,9 @@ them pass exactly; see the known-differences section. Daxter's intro movie plays
 so every change is checked against it, as are SFLS's cutscenes.
 
 ### 5.5 PSMF player (S, partial)
-- **GetVideoData:** fails without writing when no new frame is due. That gives about 50 writes in
-  `video/psmfplayer/playmode`, where hardware does 51.
+- **GetVideoData (done):** fails without writing when no new frame is due, so
+  `video/psmfplayer/playmode` gets about 50 writes instead of the previous always-write path;
+  hardware does 51. Verified by build/CTest, not the pspautotests fixture.
 - **Loop restart:** `video/psmfplayer/configplayer` stalls about 100 calls when the video loops,
   probably re-buffering from host0 over USB. A calibrated delay is possible but low-confidence, and
   only safe for host0.

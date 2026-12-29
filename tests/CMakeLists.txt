@@ -19,11 +19,14 @@ if(NOT PSPC_BUILD_RUNTIME)
 		target_link_libraries(pspc_unittests PRIVATE ws2_32 iphlpapi)
 	endif()
 endif()
-foreach(lib pspc_fs pspc_gpu pspc_loader pspc_audio pspc_net pspc_game_library)
+foreach(lib pspc_fs pspc_gpu pspc_loader pspc_audio pspc_media pspc_net pspc_game_library)
 	if(TARGET ${lib})
 		target_link_libraries(pspc_unittests PRIVATE ${lib})
 	endif()
 endforeach()
+if(TARGET pspc_media)
+	target_compile_definitions(pspc_unittests PRIVATE PSPC_TEST_MEDIA=1)
+endif()
 # The D3D11 renderer backend against the software renderer (unit/test_gpu_d3d11.cpp).
 if(TARGET pspc_gpu_hw)
 	target_link_libraries(pspc_unittests PRIVATE pspc_gpu_hw)
@@ -56,6 +59,9 @@ add_test(NAME firmware_discovery COMMAND ${Python3_EXECUTABLE} -I
 set_tests_properties(firmware_discovery PROPERTIES TIMEOUT 30)
 
 if(TARGET pspc_runtime)
+	add_test(NAME audio_dump COMMAND ${Python3_EXECUTABLE} -I
+		${CMAKE_CURRENT_SOURCE_DIR}/tools/test_audio_dump.py $<TARGET_FILE:pspc>)
+	set_tests_properties(audio_dump PROPERTIES TIMEOUT 30)
 	# Opt-in native-window check; run explicitly because it changes desktop fullscreen state.
 	add_executable(pspc_host_fullscreen_tests host/test_fullscreen.cpp)
 	target_link_libraries(pspc_host_fullscreen_tests PRIVATE pspc_runtime)

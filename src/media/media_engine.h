@@ -50,6 +50,8 @@ public:
 	int getAudioRemainSize();
 
 	bool stepVideo(int videoPixelMode, bool skipFrame = false);
+	// The next access unit's metadata, for sceMpegGetAvcAu, without consuming it.
+	bool PeekVideoAu(media::AccessUnitInfo *info);
 	// Guest addresses; return the number of bytes written (0 if refused).
 	int writeVideoImage(u32 bufferPtr, int frameWidth = 512, int videoPixelMode = 3);
 	int writeVideoImageWithRange(u32 bufferPtr, int frameWidth, int videoPixelMode, int xpos, int ypos, int width,

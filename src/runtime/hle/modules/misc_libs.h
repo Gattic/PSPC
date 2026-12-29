@@ -16,3 +16,5 @@ void Register_MediaLibraries();
 // chnnlsv.cpp: sceChnnlsv (savedata MAC/cipher) and the kernel "semaphore" library (KIRK), through
 // the pspc-decrypt KIRK service.
 void Register_ChnnlsvLibraries();
+// vsh_stubs.cpp: VSH-only libraries (sceG729, sceUsbCam, sceMlnBridge) resolved as stubs.
+void Register_VshStubLibraries();

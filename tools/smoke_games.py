@@ -3,7 +3,8 @@
 """Boot every game in Games/ headless and check how far it gets.
 
 Usage: smoke_games.py [--pspc PATH] [--flash0 DIR] [--aot-dir DIR] [--games DIR] [--interp]
-                      [--jobs N] [--out DIR] [--refs DIR] [--record] [--seconds N] [filter ...]
+                      [--refs-mode aot|interp] [--audio] [--jobs N] [--out DIR] [--refs DIR]
+                      [--record] [--seconds N] [filter ...]
 
 Each game runs with --fast-time and --dump-frames, with its scripted input from
 tools/smoke_inputs.txt ("<disc id or file stem> <vblank>:<BUTTONS>[:<frames>] ... [osk=<text>]").
@@ -12,9 +13,11 @@ Games with checkpoints in tools/checkpoints.txt run until their last checkpoint'
 --exit-vblank), so a run ends at the same point in game time however busy the machine is, and the
 frames at the checkpoints are compared with references recorded on this machine: --record writes
 them to --refs/<aot|interp>/<game>/ (game frames stay out of the repository), with PNG copies to
-look at. A checkpoint passes when its frame is identical to the reference or, for one marked ~N,
-when at most N% of its pixels differ (a screen that animates differently from run to run). Games
-without checkpoints run --seconds of wall time and only report how far they got.
+look at. --refs-mode picks the reference directory independently of the run mode, so
+`--interp --refs-mode aot` checks interpreted frames against the native references. A checkpoint
+passes when its frame is identical to the reference or, for one marked ~N, when at most N% of its
+pixels differ (a screen that animates differently from run to run). Games without checkpoints run
+--seconds of wall time and only report how far they got.
 
 Firmware roots come from the runtime's selected profile, with --flash0 overriding its read-only
 tree. Discovery/migration runs once before the parallel guests; other user settings remain
@@ -38,6 +41,7 @@ import pathlib
 import shutil
 import struct
 import subprocess
+import wave
 import sys
 import tempfile
 import zlib
@@ -142,6 +146,8 @@ def run_one(args, game, presses, points, flash0):
     out.mkdir(parents=True, exist_ok=True)
     for f in out.glob('frame_*.bmp'):
         f.unlink()
+    if args.audio:
+        (out / 'audio.wav').unlink(missing_ok=True)
     # Networking off (a game that starts it makes PSPC keep real time) and a fixed boot time (games
     # seed their random numbers from the clock): the same input then gives the same frames.
     # A fresh memory stick: no saves from earlier runs or from playing (which would change the
@@ -163,6 +169,8 @@ def run_one(args, game, presses, points, flash0):
         cmd += ['--aot-dir', args.aot_dir]
     if args.interp:
         cmd.append('--interp')
+    if args.audio:
+        cmd += ['--dump-audio', str(out / 'audio.wav')]
     for p in presses:
         # osk=<text>: what the system keyboard returns (a|b|c for successive keyboards).
         cmd += ['--osk-text', p[4:]] if p.startswith('osk=') else ['--press', p]
@@ -194,6 +202,37 @@ def run_one(args, game, presses, points, flash0):
     errors = list(dict.fromkeys(l for l in err.splitlines() if l.startswith('[E]')))
     return {'game': game, 'status': status, 'last': frames[-1].stem if frames else '-', 'frames': len(frames),
             'distinct': distinct, 'crash': crash, 'errors': errors, 'out': out, 'points': points}
+
+
+def checkpoint_audio_levels(path, points):
+    """{vblank: (rms, silent)} over the second leading up to each checkpoint."""
+    if not path.exists():
+        return {}
+    try:
+        with wave.open(str(path), 'rb') as w:
+            frames = w.getnframes()
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            width = w.getsampwidth()
+            raw = w.readframes(frames)
+    except (OSError, wave.Error):
+        return {}
+    if width != 2 or channels < 1 or rate <= 0:
+        return {}
+    out = {}
+    for vb, _, _ in points:
+        end = min(frames, int(vb * rate / 60))
+        start = max(0, end - rate)
+        count = end - start
+        if count <= 0:
+            out[vb] = (0.0, True)
+            continue
+        total = 0.0
+        for i in range(start * channels, end * channels):
+            total += struct.unpack_from('<h', raw, i * 2)[0] ** 2
+        rms = math.sqrt(total / (count * channels))
+        out[vb] = (rms, rms < 0.5)
+    return out
 
 
 def check(result, refs, flash0):
@@ -234,6 +273,7 @@ def record(result, refs, args, flash0):
         write_png(refs / frame_name(vb), (refs / frame_name(vb)).with_suffix('.png'))
     meta = {'pspc': str(pathlib.Path(args.pspc).resolve()), 'flash0': str(flash0) if flash0 else None,
             'aot_dir': args.aot_dir, 'interp': args.interp,
+            'refs_mode': 'interp' if args.interp else 'aot',
             'recorded': datetime.datetime.now().isoformat(timespec='seconds'),
             'checkpoints': {str(vb): label for vb, _, label in result['points']}}
     (refs / 'meta.json').write_text(json.dumps(meta, indent=1) + '\n', encoding='utf-8')
@@ -250,6 +290,10 @@ def main():
     ap.add_argument('--max-seconds', type=int, default=600, help='wall-time limit for checkpoint runs')
     ap.add_argument('--every', type=int, default=300, help='dump a frame every N VBlanks (no checkpoints)')
     ap.add_argument('--interp', action='store_true')
+    ap.add_argument('--refs-mode', choices=('aot', 'interp'),
+                    help='which reference directory to use (default: the run mode)')
+    ap.add_argument('--audio', action='store_true',
+                    help='dump mixer output per game and report each checkpoint\'s RMS level')
     ap.add_argument('--jobs', type=int, default=2)
     ap.add_argument('--out', default=str(ROOT / 'build' / 'smoke'))
     ap.add_argument('--refs', default=str(ROOT / 'build' / 'checkpoints'), help='reference frames')
@@ -282,7 +326,8 @@ def main():
         jobs.append((g, presses, points))
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
         results = list(ex.map(lambda j: run_one(args, *j, flash0), jobs))
-    mode = 'interp' if args.interp else 'aot'
+    run_mode = 'interp' if args.interp else 'aot'
+    mode = args.refs_mode or run_mode
     bad = 0
     for r in results:
         failed = r['status'].startswith(('CRASH', 'HUNG', 'TOO SLOW')) or r['distinct'] <= 1
@@ -304,6 +349,11 @@ def main():
             elif f or verdict.startswith(('no reference', 'within')) or args.record:
                 print('    %6d %-32s %s' % (vb, label[:32], verdict))
             failed = failed or f
+        if args.audio and r['points']:
+            levels = checkpoint_audio_levels(r['out'] / 'audio.wav', r['points'])
+            for vb, _, _ in r['points']:
+                rms, silent = levels.get(vb, (0.0, True))
+                print('    %6d audio RMS %8.1f (%s)' % (vb, rms, 'silent' if silent else 'sound'))
         for l in r['crash']:
             print('    ' + l[:150])
         for l in r['errors'][:5]:

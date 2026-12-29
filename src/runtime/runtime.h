@@ -58,6 +58,7 @@ struct Options {
 	bool edramMirrors = false;  // mem::g_edramMirrors (interpreter only)
 	bool dcacheModel = false;   // dcache::g_enabled (interpreter only)
 	std::string dumpFramesDir;  // write the displayed frame as BMP here every dumpEvery VBlanks
+	std::string dumpAudio;      // write the 44.1kHz stereo mixer output to this WAV file
 	int dumpEvery = 60;
 	// GE renderer: "software" (the default, the accuracy reference), "d3d11" or "d3d11-warp" (the
 	// optional GPU backend, src/gpu/hw). Empty: $PSPC_RENDERER, else software. renderScale (1-16): the

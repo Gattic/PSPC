@@ -346,7 +346,8 @@ public:
 
 	std::shared_ptr<io::Device> dev;
 	int filehandle = -1;
-	u32 fileoffset = 0;
+	u32 psmfOffset = 0;  // where the PSMF header starts in the file (SetPsmfOffset)
+	u32 fileoffset = 0;  // where the stream data starts (psmfOffset + mpegoffset)
 	int readSize = 0;
 	int streamSize = 0;
 	std::vector<u8> tempbuf = std::vector<u8>(0x10000);
@@ -866,6 +867,7 @@ int PsmfPlayerSetPsmfOffset(u32 psmfPlayer, const char *filename, int offset) {
 		// (Capped: a PMF over 2 GB can't come from a UMD, but an image can hold one.)
 		player->streamSize = (int)std::min<s64>(fileSize - offset - mpegoffset, INT_MAX);
 	}
+	player->psmfOffset = (u32)offset;
 	player->fileoffset = (u32)(offset + mpegoffset);
 	player->mediaengine->loadStream(buf, 2048, std::max(2048 * 500, (int)player->tempbuf.size()));
 	PsmfPlayerFillRingbuffer(player);
@@ -956,8 +958,9 @@ int scePsmfPlayerStart(u32 psmfPlayer, u32 psmfPlayerData, int initPts) {
 
 	const s64 dist = initPts - player->mediaengine->getVideoTimeStamp();
 	if (dist < 0 || dist > (s64)VIDEO_FRAME_DURATION_TS * 60) {
-		// Seeking backwards: start populating the stream from the start.
-		SeekPlayerFile(player, 0);
+		// Seeking backwards: start populating the stream from the PSMF header, not from the
+		// beginning of the file (SetPsmfOffset can point inside a larger file).
+		SeekPlayerFile(player, player->psmfOffset);
 		u8 *buf = player->tempbuf.data();
 		const int tempbufSize = (int)player->tempbuf.size();
 		const int size = ReadPlayerFile(player, buf, tempbufSize);
@@ -1065,11 +1068,12 @@ int scePsmfPlayerGetVideoData(u32 psmfPlayer, u32 videoDataAddr) {
 		}
 	}
 
-	if (doVideoStep) me->stepVideo(g_videoPixelMode);
+	// No new picture this call (paused, or audio is still ahead): fail without writing
+	// (video/psmfplayer/playmode).
+	if (!doVideoStep || !me->stepVideo(g_videoPixelMode)) return (int)SCE_PSMFPLAYER_ERROR_NO_MORE_DATA;
 
 	// The frameWidth is rounded down to even values, and defaults to 512.
 	const int bufw = videoData->frameWidth == 0 ? 512 : videoData->frameWidth & ~1;
-	// Always write the video frame, even after the video has ended.
 	me->writeVideoImage(videoData->displaybuf, bufw, g_videoPixelMode);
 	// getVideoTimeStamp() includes the frame duration; remove it for this frame's pts.
 	player->psmfPlayerAvcAu.pts = me->getVideoTimeStamp() - VIDEO_FRAME_DURATION_TS;

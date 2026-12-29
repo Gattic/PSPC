@@ -422,6 +422,48 @@ int VideoDemux::FindAud(size_t from) const {
 	return -1;
 }
 
+bool VideoDemux::PeekAccessUnit(AccessUnitInfo *info, bool endOfStream) {
+	for (;;) {
+		const int cur = FindAud(0);
+		int next = -1;
+		if (cur >= 0) next = FindAud(std::max((size_t)cur + 4, scanPos_));
+		if (next < 0) {
+			if (ParseOnePacket()) continue;
+			if (!endOfStream || es_.empty()) {
+				if (es_.size() < 0x200000 || endOfStream) return false;
+			}
+			next = (int)es_.size();
+		}
+		info->size = (u32)next;
+		info->pts = -1;
+		info->dts = -1;
+		const size_t audPos = esBase_ + (size_t)std::max(cur, 0) + 3;
+		for (const Mark &m : marks_) {
+			if (audPos >= m.start && audPos < m.end) {
+				if (!m.used && m.pts >= 0) {
+					info->pts = m.pts;
+					info->dts = m.dts;
+				}
+				break;
+			}
+		}
+		// nal_ref_idc of the first slice NAL unit in this AU.
+		info->nalRefIdc = 0;
+		const size_t end = (size_t)next;
+		for (size_t i = 0; i + 5 <= end; i++) {
+			if (es_[i] != 0 || es_[i + 1] != 0 || es_[i + 2] != 1) continue;
+			const u8 h = es_[i + 3];
+			const int type = h & 0x1F;
+			if (type >= 1 && type <= 5) {
+				info->nalRefIdc = (u8)((h >> 5) & 3);
+				break;
+			}
+			i += 2;
+		}
+		return true;
+	}
+}
+
 bool VideoDemux::NextAccessUnit(AccessUnit *au, bool endOfStream) {
 	for (;;) {
 		const int cur = FindAud(0);

@@ -13,6 +13,11 @@ namespace audiohle {
 // Idempotent; called by every audio entry point that needs it.
 void EnsureInit();
 
+// Writes every mixed 44.1kHz stereo block to a PCM16 WAV file (--dump-audio), including in
+// headless runs where nothing reaches a host audio device.
+void OpenAudioDump(const std::string &path);
+void CloseAudioDump();
+
 // hleDelayResult: block the calling thread for usec, then return result. Skipped (returns at
 // once) in an interrupt or with dispatch disabled, as on hardware nothing can wait there.
 u32 DelayResult(u32 result, int usec);

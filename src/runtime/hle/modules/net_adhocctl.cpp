@@ -145,6 +145,17 @@ u64 g_startTime = 0;  // adhocctlStartTime
 net::HandlerThread g_thread;
 bool g_holdingRealTime = false;
 
+// Fast-time runs skip idle time, but time-outs in networked calls and server events keep their
+// wall-clock meaning. WaitFor holds real time while a guest waits; the session also holds it
+// while connected or scanning so host network events keep arriving at real time.
+void UpdateRealTimeHold() {
+	const bool hold = g_state == net::ADHOCCTL_STATE_CONNECTED || g_state == net::ADHOCCTL_STATE_GAMEMODE ||
+	                  g_state == net::ADHOCCTL_STATE_SCANNING;
+	if (hold == g_holdingRealTime) return;
+	g_holdingRealTime = hold;
+	sched::HoldRealTime(hold);
+}
+
 std::vector<Peer> g_peers;              // newest first
 std::vector<Network> g_networks;        // the last complete scan, newest first
 std::vector<Network> g_newNetworks;     // the scan being received
@@ -595,6 +606,7 @@ int ServerRequest(std::string bytes, bool block) {
 void SetState(int state) {
 	if (state != g_state) LOGI(LOG, "sceNetAdhocctl: state %d -> %d", g_state, state);
 	g_state = state;
+	UpdateRealTimeHold();
 }
 
 // One event: the state change after PPSSPP's delay, then every handler (event, error, arg).
@@ -906,12 +918,8 @@ int sceNetAdhocctlInit(int stackSize, int prio, u32 productAddr) {
 	g_inited = true;
 	g_loginFailed = false;
 	g_state = net::ADHOCCTL_STATE_DISCONNECTED;
+	UpdateRealTimeHold();
 	g_thread.Start("SceNetAdhocctl", prio, stackSize);
-	if (!g_holdingRealTime) {
-		// The server connection is a host socket: time-outs keep their meaning in fast-time mode.
-		net::HostSocketOpened();
-		g_holdingRealTime = true;
-	}
 	StopLink();
 	StartLink();
 	// GTA VCS needs the login done before it creates or joins a group.
@@ -1386,10 +1394,7 @@ void CtlShutdown() {
 	g_busy = false;
 	g_inited = false;
 	g_state = net::ADHOCCTL_STATE_DISCONNECTED;
-	if (g_holdingRealTime) {
-		net::HostSocketClosed();
-		g_holdingRealTime = false;
-	}
+	UpdateRealTimeHold();
 }
 
 void RegisterAdhocctlLibrary() {

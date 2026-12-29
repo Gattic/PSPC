@@ -106,6 +106,7 @@ static void Usage() {
 	        "  --edram-mirrors      VRAM mirrors 1 and 3 swizzled as the GE's depth layouts (implies --interp)\n"
 	        "  --dcache-model       model the data cache, write-back as on hardware (implies --interp)\n"
 	        "  --dump-frames <dir>  save the displayed frame as BMP every --dump-every VBlanks (60)\n"
+	        "  --dump-audio <wav>   save the 44.1kHz stereo mixer output to a WAV file\n"
 	        "  --renderer <name>    GE renderer: software (default), opengl (Linux), d3d11 or d3d11-warp (Windows),\n"
 	        "                       none (display lists run, nothing is drawn: dedicated game servers)\n"
 	        "  --render-scale <n>   GPU internal resolution, 1-16 times the PSP's (default 1; 8 = 4K, 16 = 8K)\n"
@@ -448,6 +449,7 @@ static int Main(int argc, char **argv) {
 			o.aot = false;
 		}
 		else if (a == "--dump-frames") o.dumpFramesDir = next();
+		else if (a == "--dump-audio") o.dumpAudio = next();
 		else if (a == "--dump-every") o.dumpEvery = atoi(next().c_str());
 		else if (a == "--renderer") o.renderer = next();
 		else if (a == "--render-scale") o.renderScale = atoi(next().c_str());

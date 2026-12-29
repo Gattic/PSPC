@@ -567,6 +567,13 @@ int sceNetApctlAddInternalHandler(u32 handler, u32 arg) { return sceNetApctlAddH
 int sceNetApctlDelInternalHandler(u32 id) { return sceNetApctlDelHandler(id); }
 int sceNetApctl_lib2_69745F0A(int) { return 0; }
 
+// sceNetApDialogDummy: the infrastructure-mode dialog stubs Logan's Shadow imports. They aren't
+// implemented (PPSSPP doesn't implement them either); resolving the imports is enough.
+int sceNetApDialogDummy3811281E() { return 0; }
+int sceNetApDialogDummyBB73FF67() { return 0; }
+int sceNetApDialogDummyCA9BE5BF() { return 0; }
+int sceNetApDialogDummyF213BE65() { return 0; }
+
 // ================================================================ sceNetInet
 
 constexpr int INET_MIN_SOCKET = 1;
@@ -1986,6 +1993,15 @@ void Register_NetLibraries() {
 		HLEFN(0x4EE99358, sceNetResolverPollAsync),
 	};
 	hle::RegisterModule("sceNetResolver", sceNetResolver);
+
+	static const hle::HleFunction sceNetApDialogDummy[] = {
+		HLEFN(0x3811281E, sceNetApDialogDummy3811281E),
+		HLEFN(0xBB73FF67, sceNetApDialogDummyBB73FF67),
+		HLEFN(0xCA9BE5BF, sceNetApDialogDummyCA9BE5BF),
+		HLEFN(0xF213BE65, sceNetApDialogDummyF213BE65),
+	};
+	hle::RegisterModule("sceNetApDialogDummy", sceNetApDialogDummy);
+	hle::RegisterModule("sceNetApDialogDummy_Library", sceNetApDialogDummy);
 
 	net::RegisterParseLibraries();
 	net::RegisterHttpLibraries();

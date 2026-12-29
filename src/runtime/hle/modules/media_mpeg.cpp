@@ -1125,21 +1125,34 @@ int sceMpegGetAvcAu(u32 mpeg, u32 streamId, u32 auAddr, u32 attrAddr) {
 		streamInfo->second.needsReset = false;
 	}
 
-	// The data isn't copied to the es buffer; the decode reads the stream itself.
+	// The data isn't copied to the es buffer; the decode reads the stream itself, but the AU's
+	// size, timing and reference flag are what the stream says (an AUD-to-AUD access unit).
 	ctx->auStream[auAddr] = streamInfo->second.num;
-	avcAu.esSize = MPEG_AVC_ES_SIZE;
-
 	int result = 0;
-	avcAu.pts = ctx->mediaengine->getVideoTimeStamp() + ctx->mpegFirstTimestamp;
-	avcAu.dts = avcAu.pts - videoTimestampStep;
-	if (ctx->mediaengine->IsVideoEnd()) {
-		avcAu.dts = -1;
-		result = (int)SCE_MPEG_ERROR_NO_DATA;
+	media::AccessUnitInfo info;
+	ctx->mediaengine->setVideoStream(streamInfo->second.num);
+	if (!ctx->mediaengine->IsVideoEnd() && ctx->mediaengine->PeekVideoAu(&info) && info.size > 0) {
+		avcAu.esSize = info.size;
+		if (info.pts >= 0) {
+			avcAu.pts = info.pts;
+			avcAu.dts = info.dts >= 0 ? info.dts : info.pts;
+		} else {
+			avcAu.pts = 0;
+			avcAu.dts = 0;
+		}
+		if (mem::IsValidAddress(attrAddr)) W32(attrAddr, info.nalRefIdc);
+	} else {
+		avcAu.esSize = MPEG_AVC_ES_SIZE;
+		avcAu.pts = ctx->mediaengine->getVideoTimeStamp() + ctx->mpegFirstTimestamp;
+		avcAu.dts = avcAu.pts - videoTimestampStep;
+		if (ctx->mediaengine->IsVideoEnd()) {
+			avcAu.dts = -1;
+			result = (int)SCE_MPEG_ERROR_NO_DATA;
+		}
+		// Jeanne d'Arc passes 0 as attrAddr.
+		if (result == 0 && mem::IsValidAddress(attrAddr)) W32(attrAddr, 1);
 	}
 	avcAu.write(auAddr);
-
-	// Jeanne d'Arc passes 0 as attrAddr.
-	if (result == 0 && mem::IsValidAddress(attrAddr)) W32(attrAddr, 1);
 	return (int)Delay((u32)result, 100);
 }
 
@@ -1683,8 +1696,10 @@ void Register_sceMpegbase() {
 	    HLEFN(0x91929A21, sceMpegBaseCscAvc),
 	    HLEFN(0x304882E1, sceMpegBaseCscAvcRange),
 	    HLEFN(0x7AC0321A, sceMpegBaseYCrCbCopy),
+	    HLESTUB(0xAC9E717E, "sceMpegbase_AC9E717E"),
 	};
 	hle::RegisterModule("sceMpegbase", funcs);
+	hle::RegisterModule("sceMpegbase_driver", funcs);
 }
 
 }  // namespace mediahle

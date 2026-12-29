@@ -108,17 +108,21 @@ What went in:
   - **After:** a jump that leaves its stack unwinds (docs/RECOMPILER.md).
   - **Regression test:** `tests/guest/coroutines`.
 
-### 0.1 Headless audio check (S-M)
+### 0.1 Headless audio check (S-M) — done
 - **The problem:** nothing checks sound today. The games' sound engines run without errors
   (SAS, ATRAC3, `sceAudioOutputPannedBlocking`), but headless runs mix to nowhere.
-- **The change:** `pspc --dump-audio <wav>`, from the mixer in
-  `src/runtime/hle/modules/audio.cpp` (`AudioUpdate`), as PPSSPP's `bDumpAudio` does. Then a
-  per-checkpoint level (silent, or RMS over the last second) in the harness.
-- **Verify:** non-silent menus and battles in every game. Deliberately muting a voice shows up.
+- **The change:** `pspc --dump-audio <wav>` writes the 44.1kHz stereo mixer output (PCM16 WAV)
+  from `AudioUpdate()` in `src/runtime/hle/modules/audio.cpp`, including headless runs.
+  `tools/smoke_games.py --audio` keeps each run's `audio.wav` and prints the RMS over the second
+  before every checkpoint (silent vs sound). Verified with a headless run: the WAV has a valid
+  44.1kHz stereo PCM header and is closed cleanly; `smoke_games.py` unit checks pass.
+- **Verify:** non-silent menus and battles in every game (needs the game images). Deliberately
+  muting a voice shows up.
 
-### 0.2 Interpreter against the native references (S)
+### 0.2 Interpreter against the native references (S) — done
 - **The change:** `smoke_games.py --interp --refs-mode aot` compares interpreted frames with the
-  native references. With the clock fixed they should be identical. That makes every game a
+  native references; `--refs-mode` selects the reference directory independently of the run mode
+  (default: the run mode). With the clock fixed they should be identical. That makes every game a
   differential test of the recompiler, as pspautotests already are.
 - **The cost:** an interpreted run of MHFU's 36600 VBlanks takes about 8 minutes. Run it before
   recompiler changes, not on every commit.
@@ -204,12 +208,13 @@ What went in:
     destroy the missile launchers), so the game logic runs.
 - **1.3.1 (part of 2.1):** missions run at 22-35 VBlanks/s (24-38 ms of GE time per VBlank,
   9.7k-11.5k primitives). That is the main reason to do 2.1.
-- **1.3.2 (S):** at the story's start, `media_engine.cpp` `SetupStreams` warns "unexpected
+- **1.3.2 (S) — done:** at the story's start, `media_engine.cpp` `SetupStreams` warns "unexpected
   stream count: 30720". The disc's PMF files have count 2 at offset 0x80, so the header PSPC
-  passes in isn't the file's. The fallback plays the movie; fix the header source.
-- **1.3.3 (S, low):** stub the four `sceNetApDialogDummy` NIDs (3811281e, bb73ff67, ca9be5bf,
-  f213be65). They are unresolved imports now; only infrastructure multiplayer could reach them,
-  and PPSSPP doesn't implement them either.
+  passes in isn't the file's. `PsmfPlayer` now remembers the PSMF header's offset (SetPsmfOffset)
+  and seeks there, not to file offset 0, when it re-reads the header on a backward seek.
+- **1.3.3 (S, low) — done:** the four `sceNetApDialogDummy` NIDs (3811281e, bb73ff67, ca9be5bf,
+  f213be65) are registered as returning 0, so they resolve instead of logging unresolved imports.
+  Only infrastructure multiplayer could reach them, and PPSSPP doesn't implement them either.
 - **1.3.4 (S):** the main menu's ticker says "SYSTEM ERROR - - - RECONNECTING...". It's
   probably the game reporting that the WLAN is off; check it once with networking on.
 
@@ -333,20 +338,19 @@ What went in:
     more;
   - the other games faster too.
 
-### 2.2 Ad hoc networking keeping real time (M)
+### 2.2 Ad hoc networking keeping real time (M) — done
 - **The problem:** `sceNetAdhocctlInit` (`net_adhocctl.cpp`) calls `net::HostSocketOpened()`,
   which keeps real time until `CtlShutdown`. `sched::IdleUntil` then sleeps for real, and
   `--fast-time` stops working.
   - Battlefront II calls it at boot even in single player. With networking on, 3000 VBlanks of
     boot took 68 s; with it off, 4500 VBlanks took 18 s.
   - PPSSPP blocks only while logging in.
-- **The change:** keep real time only while a guest thread waits on the network (`WaitFor`
-  already does) or while connected or scanning.
-- **Verify:**
-  - Battlefront II boots as fast with networking on as with it off;
-  - `tools/net_selftest.py` passes;
-  - the two-instance joins in `docs/gamespy-server.md` and `docs/combat-ops-server.md` still
-    work.
+- **The change:** `sceNetAdhocctlInit` no longer opens a host-socket real-time hold. Real time is
+  held only by `WaitFor` while a guest waits on the network and by the session while the state is
+  connected, in game mode or scanning.
+- **Verified:** `tools/net_selftest.py --fast-time adhoc` passes (host and client, 1.7 s).
+- **Verify:** Battlefront II boots as fast with networking on as with it off; the two-instance
+  joins in `docs/gamespy-server.md` and `docs/combat-ops-server.md` still work (needs the games).
 
 ### 2.3 Fresh native code (S)
 - **The change:** rebuild Daxter and Combat Ops, and build Battlefront II.

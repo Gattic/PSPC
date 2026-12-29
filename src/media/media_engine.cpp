@@ -271,6 +271,12 @@ int MediaEngine::getAudioRemainSize() {
 	return m_demux->getRemainSize();
 }
 
+bool MediaEngine::PeekVideoAu(AccessUnitInfo *info) {
+	if (!m_contextOpen) return false;
+	const bool endOfStream = m_pdata && m_pdata->getQueueSize() == 0 && StreamComplete();
+	return m_video.PeekAccessUnit(info, endOfStream);
+}
+
 bool MediaEngine::stepVideo(int videoPixelMode, bool skipFrame) {
 	(void)videoPixelMode;
 	if (!m_contextOpen) return false;
