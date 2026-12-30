@@ -20,7 +20,7 @@ What it does:
      running this script), laid out like python.org's "embeddable package": python.exe,
      pythonw.exe, the core DLLs, the extension modules the game servers need (and the DLLs they
      import), the standard library compiled into python3XY.zip, and a python3XY._pth that puts
-     ..\server and ..\tools on sys.path, so `python -m pspc_network ...` / `-m pspc_medius ...` / `-m pspc_gamespy ...`
+     ..\server and ..\tools on sys.path, so `python -m pspc_network ...` / `-m pspc_medius ...` / `-m pspc_gamespy ...` / `-m pspc_crash ...`
      work from any folder. The servers' .py files get unchecked-hash .pyc files (used as they are,
      never revalidated) so Python never writes __pycache__ folders that an uninstall would leave
      behind.
@@ -31,7 +31,7 @@ What it does:
 Installed layout (INSTALLDIR = %LOCALAPPDATA%\Programs\PSPC; msiexec /i <msi> INSTALLDIR=<dir>):
     pspc.exe, pspc-launcher.exe, pspc-iso.exe, pspc-decrypt.exe, pspc-recomp.exe, SDL2.dll
     data\        data/* of the repository
-    server\      pspc_network\, pspc_medius\, pspc_gamespy\ (the servers' .py files), README.md
+    server\      pspc_network\, pspc_medius\, pspc_gamespy\, pspc_crash\ (the servers' .py files), README.md
     tools\       pspc_install_fw.py, pspc_build.py
     aot\         matching semantics sources/headers, helper library and portable LLVM/MinGW
     python\      the private Python runtime (python.exe -m pspc_network ...)
@@ -108,7 +108,7 @@ BINARIES = ('pspc.exe', 'pspc-launcher.exe', 'pspc-iso.exe', 'pspc-decrypt.exe',
 LAUNCHER = 'pspc-launcher.exe'
 TOP_FILES = set(BINARIES) | {'README.md', 'LICENSE.txt', 'THIRD_PARTY.md'}
 TOP_DIRS = {'data', 'server', 'tools', 'python', 'docs', 'Games', 'plugins', 'aot'}
-SERVER_PACKAGES = ('pspc_network', 'pspc_medius', 'pspc_gamespy')
+SERVER_PACKAGES = ('pspc_network', 'pspc_medius', 'pspc_gamespy', 'pspc_crash')
 # What pspc and the developer keep in bin\ (and what PSPC writes at run time): never packaged.
 FORBIDDEN_NAMES = {'firmware', 'flash0', 'flash1', 'ms0', 'cache', 'pspc.ini', 'screenshots', 'servers',
                    'pspc_unittests.exe', 'pspc_decrypt_tests.exe'}

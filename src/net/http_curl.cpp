@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // libcurl's multi interface keeps Send/Read synchronous without buffering a whole response.
 #include "net/http_client.h"
+
 #include "common/fileutil.h"
 #include "common/host.h"
 
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 
 namespace hostnet {
 
@@ -127,6 +129,9 @@ u32 HttpExchange::Send(const HttpRequestSpec &spec) {
 	s.multi = curl_multi_init();
 	if (!s.easy || !s.multi) return CURLE_OUT_OF_MEMORY;
 	s.Set(CURLOPT_URL, spec.url.c_str());
+	// Respect the standard CA-bundle overrides for private/self-hosted TLS endpoints.
+	if (const char *ca = std::getenv("CURL_CA_BUNDLE"); ca && *ca) s.Set(CURLOPT_CAINFO, ca);
+	else if (const char *ca = std::getenv("SSL_CERT_FILE"); ca && *ca) s.Set(CURLOPT_CAINFO, ca);
 	s.Set(CURLOPT_PROTOCOLS_STR, "http,https");
 	s.Set(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
 	s.Set(CURLOPT_NOSIGNAL, 1L);

@@ -42,6 +42,7 @@ using std::min;
 #include <string>
 #include <vector>
 
+#include "common/crash.h"
 #include "common/fileutil.h"
 #include "common/settings.h"
 #include "common/firmware.h"
@@ -56,7 +57,9 @@ using std::min;
 #include "frontend/settings_dialog.h"
 #include "frontend/ui_theme.h"
 #include "fs/vfs.h"
+#include "net/crash_upload.h"
 #include "pspc_sem_version.h"
+#include "pspc_version.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
@@ -659,9 +662,12 @@ void PollJobs() {
 	UpdateUi();
 }
 
+void SyncLauncherCrash();
+
 void OpenSettings() {
 	if (ShowSettingsDialog(g_main, settings::DefaultPath())) {
 		ReloadSettings();
+		SyncLauncherCrash();
 		UpdateUi();
 	}
 	SetFocus(g_list);
@@ -1565,6 +1571,102 @@ bool WriteIcon(const fs::path &file) {
 fs::path g_snapshot;
 std::wstring g_snapshotDialog;
 
+bool g_launcherCrashStarted = false;
+bool g_launcherUploadStarted = false;
+
+std::string EndpointHost(const std::string &endpoint) {
+	if (endpoint.empty()) return "";
+	size_t start = endpoint.find("://");
+	start = start == std::string::npos ? 0 : start + 3;
+	size_t end = endpoint.find_first_of("/?#", start);
+	std::string host = endpoint.substr(start, end == std::string::npos ? std::string::npos : end - start);
+	const size_t at = host.rfind('@');
+	if (at != std::string::npos) host = host.substr(at + 1);
+	return host;
+}
+
+std::wstring CrashPromptMessage(const settings::Settings &s) {
+	const std::string host = EndpointHost(crash::ResolveEndpoint(s.crashServer));
+	std::wstring text = L"Help improve PSPC by sharing crash reports?\n\n"
+	                     L"If PSPC crashes, it can save a report with the crash call stack, what the game and "
+	                     L"runtime were doing, your OS, graphics backend, hardware details and recent log messages";
+	if (!host.empty()) text += L", and send it to the PSPC crash collector at " + Widen(host);
+	else text += L" and keep it on this device for your review";
+	text += L". Game files, saves and screenshots are not included. You can turn this off any time in Settings.";
+	return text;
+}
+
+INT_PTR CALLBACK CrashPromptProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+	case WM_INITDIALOG: {
+		const std::wstring *message = (const std::wstring *)lp;
+		dlgutil::Control(dlg, L"STATIC", message ? message->c_str() : L"", SS_LEFT, 14, 12, 340, 136, -1);
+		dlgutil::Control(dlg, L"BUTTON", L"Enable", BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 190, 164, 76, 16, IDOK);
+		dlgutil::Control(dlg, L"BUTTON", L"No thanks", BS_PUSHBUTTON | WS_TABSTOP, 272, 164, 84, 16, IDCANCEL);
+		ui::ThemeDialog(dlg);
+		SetFocus(GetDlgItem(dlg, IDOK));
+		return TRUE;
+	}
+	case WM_CLOSE: EndDialog(dlg, IDCANCEL); return TRUE;
+	case WM_COMMAND:
+		if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
+			EndDialog(dlg, LOWORD(wp));
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+void MaybePromptCrashReporting(HWND owner) {
+	if (g_settings.crashReportsAsked) return;
+	if (!g_snapshot.empty() && g_snapshotDialog != L"crash_prompt") return;
+	const fs::path ini = settings::DefaultPath();
+	const std::wstring message = CrashPromptMessage(g_settings);
+	std::vector<WORD> tmpl = dlgutil::Template(L"PSPC Crash Reports", 370, 196);
+	INT_PTR r = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), (LPCDLGTEMPLATEW)tmpl.data(), owner,
+	                                   CrashPromptProc, (LPARAM)&message);
+	settings::Settings s = g_settings;
+	s.crashReports = r == IDOK;
+	s.crashReportsAsked = true;
+	if (settings::Save(ini, s)) {
+		ReloadSettings();
+		if (!s.crashReports) crash::ClearQueue(crash::DefaultDir());
+	} else {
+		MessageBoxW(owner, L"Could not save the crash reporting choice to pspc.ini.", L"PSPC", MB_ICONERROR);
+	}
+}
+
+void SyncLauncherCrash() {
+	if (g_settings.crashReports) {
+		crash::Config cfg;
+		cfg.enabled = true;
+		cfg.dir = crash::DefaultDir();
+		cfg.process = "launcher";
+		cfg.endpoint = g_settings.crashServer;
+		cfg.firmware = g_settings.firmware;
+		cfg.aot = g_settings.aot;
+		cfg.renderScale = g_settings.renderScale;
+		cfg.textureFilter = g_settings.textureFilter;
+		cfg.textureUpscale = g_settings.textureUpscale;
+		cfg.windowScale = g_settings.scale;
+		cfg.fullscreen = g_settings.fullscreen;
+		cfg.vsync = g_settings.vsync;
+		if (!g_settings.npToken.empty()) cfg.secrets.push_back(g_settings.npToken);
+		crash::Start(cfg);
+		g_launcherCrashStarted = true;
+		if (!g_launcherUploadStarted) {
+			g_launcherUploadStarted = true;
+			crash::UploadPendingAsync(crash::DefaultDir(), crash::ResolveEndpoint(g_settings.crashServer),
+			                          std::string("PSPC/") + PSPC_VERSION, cfg.secrets, cfg.home);
+		}
+	} else {
+		if (g_launcherCrashStarted || crash::Enabled()) crash::Stop();
+		g_launcherCrashStarted = false;
+		crash::ClearQueue(crash::DefaultDir());
+	}
+}
+
 void CALLBACK SnapshotTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
 	KillTimer(hwnd, id);
 	HWND target = hwnd;
@@ -1692,6 +1794,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int show) {
 		wchar_t snapPage[32] = {};
 		if (GetEnvironmentVariableW(L"PSPC_LAUNCHER_SNAPSHOT_PAGE", snapPage, 32) && std::wstring(snapPage) == L"online") ShowPage(true);
 	}
+	if (g_snapshot.empty() || g_snapshotDialog == L"crash_prompt") MaybePromptCrashReporting(hwnd);
+	SyncLauncherCrash();
 	MSG m;
 	while (GetMessageW(&m, nullptr, 0, 0) > 0) {
 		// Ctrl+F: search; F5: refresh; Tab moves between the controls (as in a dialog).

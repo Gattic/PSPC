@@ -36,7 +36,7 @@ public final class NativeBridge {
             String file, String memstick, String flash0, String flash1, String host0,
             String dataDir, String cacheDir, String decryptTool, String adhocServer,
             String npServer, String npOnlineId, String npToken, int volume, boolean network,
-            int firmwareVersion, int fileFd);
+            int firmwareVersion, int fileFd, boolean crashReports);
 
     public static native void nativeStop();
 

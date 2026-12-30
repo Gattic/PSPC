@@ -176,6 +176,7 @@ struct Surface {
 };
 
 class GLESBackend final : public RenderBackend, private DrawData {
+	std::string glVendor_, glRenderer_, glVersion_, glDriver_;
 	EGLDisplay display_ = EGL_NO_DISPLAY;
 	EGLContext context_ = EGL_NO_CONTEXT;
 	EGLSurface surface_ = EGL_NO_SURFACE;
@@ -499,6 +500,13 @@ class GLESBackend final : public RenderBackend, private DrawData {
 			throw std::runtime_error("OpenGL ES 3.1 compute/texture support is required");
 		maxTextureSide_ = std::min<GLint>(side, MAX_TEXTURE_SIDE);
 		glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxViewport_);
+		auto glStr = [](GLenum e) {
+			const GLubyte *s = glGetString(e);
+			return s ? std::string((const char *)s) : std::string();
+		};
+		glVendor_ = glStr(GL_VENDOR);
+		glRenderer_ = glStr(GL_RENDERER);
+		glVersion_ = glStr(GL_VERSION);
 		LOGI("gles", "%s / %s / %s", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
 		for (int fmt = 0; fmt < 4; ++fmt)
 			for (int variant = 0; variant < 3; ++variant) {
@@ -720,6 +728,12 @@ class GLESBackend final : public RenderBackend, private DrawData {
   public:
 	~GLESBackend() override { Shutdown(); }
 	const char *Name() const override { return "gles"; }
+	void GetInfo(std::string *vendor, std::string *renderer, std::string *version, std::string *driver) const override {
+		if (vendor) *vendor = glVendor_;
+		if (renderer) *renderer = glRenderer_;
+		if (version) *version = glVersion_;
+		if (driver) *driver = glDriver_;
+	}
 	void InitPublic(const GLESOptions &o) { Init(o); }
 	void DrawBatch(const BatchPrim *prims, size_t count, const RasterState *states, size_t n) override {
 		DrawBatchImpl(prims, count, states, n);

@@ -127,7 +127,8 @@ std::vector<std::string> Keys() {
 	                              "network", "adhoc_server", "np_server", "np_online_id", "np_token", "infra_dns",
 	                              "game_port",
 	                              "host_network", "host_network_port", "host_network_lan", "host_sfco", "host_sfco_address",
-	                              "host_sfco_allow_local", "host_gamespy", "host_gamespy_address", "host_adhoc"};
+	                              "host_sfco_allow_local", "host_gamespy", "host_gamespy_address", "host_adhoc",
+	                              "crash_reports", "crash_reports_asked", "crash_server"};
 	for (size_t i = 0; i < kNumControls; i++) k.push_back(std::string("key.") + kControls[i].name);
 	k.push_back("pad.stick");
 	for (size_t i = 0; i < kNumControls; i++) k.push_back(std::string("pad.") + kControls[i].name);
@@ -147,7 +148,7 @@ bool Set(Settings &s, const std::string &rawKey, const std::string &rawValue, st
 		s.scale = n;
 	} else if (key == "fullscreen" || key == "vsync" || key == "aot" || key == "mute" || key == "network" ||
 	           key == "host_network" || key == "host_network_lan" || key == "host_sfco" || key == "host_sfco_allow_local" ||
-	           key == "host_gamespy" || key == "host_adhoc") {
+	           key == "host_gamespy" || key == "host_adhoc" || key == "crash_reports" || key == "crash_reports_asked") {
 		if (!ParseBool(v, b)) return fail("want 0 or 1");
 		(key == "fullscreen"              ? s.fullscreen
 		 : key == "vsync"                 ? s.vsync
@@ -159,6 +160,8 @@ bool Set(Settings &s, const std::string &rawKey, const std::string &rawValue, st
 		 : key == "host_sfco_allow_local" ? s.hostSfcoAllowLocal
 		 : key == "host_gamespy"          ? s.hostGameSpy
 		 : key == "host_adhoc"            ? s.hostAdhoc
+		 : key == "crash_reports"         ? s.crashReports
+		 : key == "crash_reports_asked"   ? s.crashReportsAsked
 		                                  : s.mute) = b;
 	} else if (key == "host_network_port") {
 		if (!ParseInt(v, 1, 65535, n)) return fail("want a port, 1-65535");
@@ -184,6 +187,10 @@ bool Set(Settings &s, const std::string &rawKey, const std::string &rawValue, st
 		s.gamesDir = v;
 	} else if (key == "np_server") {
 		s.npServer = v;
+	} else if (key == "crash_server") {
+		if (!v.empty() && (v.rfind("https://", 0) != 0 || v.size() <= 8))
+			return fail("want an https:// URL");
+		s.crashServer = v;
 	} else if (key == "np_online_id") {
 		s.npOnlineId = v;
 	} else if (key == "np_token") {
@@ -270,6 +277,9 @@ std::string Get(const Settings &s, const std::string &key) {
 	if (key == "host_gamespy") return B(s.hostGameSpy);
 	if (key == "host_gamespy_address") return s.hostGameSpyAddress;
 	if (key == "host_adhoc") return B(s.hostAdhoc);
+	if (key == "crash_reports") return B(s.crashReports);
+	if (key == "crash_reports_asked") return B(s.crashReportsAsked);
+	if (key == "crash_server") return s.crashServer;
 	if (key == "pad.stick") return s.padStick;
 	if (key.size() > 4) {
 		int i = ControlIndex(key.substr(4));
@@ -370,6 +380,13 @@ std::string Template(const Settings &s) {
 	put("host_gamespy");
 	put("host_gamespy_address");
 	put("host_adhoc");
+	t += "\n# Crash reporting (default off): crash_reports=1 collects crash call stacks and environment\n"
+	     "# details and uploads them to the crash collector; 0 disables capture and clears queued reports.\n"
+	     "# crash_reports_asked records that the first-use prompt was answered. crash_server optionally\n"
+	     "# overrides the collector URL (https:// only; empty = build default).\n";
+	put("crash_reports");
+	put("crash_reports_asked");
+	put("crash_server");
 	t += "\n# Keyboard: key.<control>=<SDL key name>[,<another>]. Names as SDL spells them: A-Z, 0-9,\n"
 	     "# F1-F10, Up, Down, Left, Right, Return, Space, Escape, Tab, Backspace, Left Shift, Right Shift,\n"
 	     "# Left Ctrl, Right Ctrl, Left Alt, Right Alt, Keypad 0-9, Keypad Enter, Comma, ... (empty =\n"

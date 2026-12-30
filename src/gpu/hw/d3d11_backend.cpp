@@ -219,6 +219,37 @@ public:
 	~D3D11Backend() override;
 	bool Init(const D3D11Options &o, std::string *err);
 	const char *Name() const override { return "d3d11"; }
+	void GetInfo(std::string *vendor, std::string *renderer, std::string *version, std::string *driver) const override {
+		if (vendor) vendor->clear();
+		if (renderer) renderer->clear();
+		if (version) version->clear();
+		if (driver) driver->clear();
+		ID3D11Device *device = dev_.Get();
+		if (!device) return;
+		IDXGIDevice *dxgi = nullptr;
+		if (FAILED(device->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxgi)) || !dxgi) return;
+		IDXGIAdapter *adapter = nullptr;
+		if (SUCCEEDED(dxgi->GetAdapter(&adapter)) && adapter) {
+			DXGI_ADAPTER_DESC desc{};
+			if (SUCCEEDED(adapter->GetDesc(&desc))) {
+				char v[64];
+				snprintf(v, sizeof(v), "0x%04x:0x%04x", (unsigned)desc.VendorId, (unsigned)desc.DeviceId);
+				if (vendor) *vendor = v;
+				const int len = WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, nullptr, 0, nullptr, nullptr);
+				if (len > 1 && renderer) {
+					renderer->assign((size_t)(len - 1), '\0');
+					WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, renderer->data(), len - 1, nullptr, nullptr);
+				}
+				char d[64];
+				snprintf(d, sizeof(d), "%u.%u.%u.%u", (unsigned)(desc.DriverVersion >> 24),
+				         (unsigned)((desc.DriverVersion >> 16) & 0xff), (unsigned)((desc.DriverVersion >> 8) & 0xff),
+				         (unsigned)(desc.DriverVersion & 0xff));
+				if (driver) *driver = d;
+			}
+			adapter->Release();
+		}
+		dxgi->Release();
+	}
 	void BeginRun() override {
 		std::lock_guard<std::recursive_mutex> lock(mu_);
 		runSeq_++;

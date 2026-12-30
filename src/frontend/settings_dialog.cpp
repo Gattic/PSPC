@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "common/crash.h"
 #include "common/settings.h"
 #include "frontend/dialog_util.h"
 #include "pspc_version.h"
@@ -40,6 +41,7 @@ enum : int {
 	IDC_PAD,
 	IDC_CLEAR,
 	IDC_DEFAULTS,
+	IDC_CRASH_REPORTS,
 };
 
 const wchar_t *const kHint = L"Click an entry, then press the key to use for it. F11 (fullscreen) and F12 (screenshot) are reserved.";
@@ -325,12 +327,17 @@ void Init(HWND dlg, Dialog &d) {
 	Control(dlg, L"BUTTON", L"Mute", BS_AUTOCHECKBOX | tab, 15, 260, 100, 10, IDC_MUTE);
 	CheckDlgButton(dlg, IDC_MUTE, d.s.mute ? BST_CHECKED : BST_UNCHECKED);
 
+	Control(dlg, L"BUTTON", L"Privacy", BS_GROUPBOX, 7, 280, 172, 46, -1);
+	Control(dlg, L"BUTTON", L"Send crash reports", BS_AUTOCHECKBOX | tab, 15, 292, 158, 10, IDC_CRASH_REPORTS);
+	CheckDlgButton(dlg, IDC_CRASH_REPORTS, d.s.crashReports ? BST_CHECKED : BST_UNCHECKED);
+	Control(dlg, L"STATIC", L"Crash reports include a call stack and system info; no game files or saves.", SS_LEFT, 15, 304,
+	        158, 18, -1);
 	Control(dlg, L"STATIC",
 	        L"PSPC " PSPC_VERSION L". Saved to pspc.ini next to pspc.exe; a game picks the settings up when it starts.",
-	        SS_LEFT, 9, 283, 168, 30, -1);
+	        SS_LEFT, 9, 330, 168, 24, -1);
 
 	// Right column: the input mapping.
-	Control(dlg, L"BUTTON", L"Controls", BS_GROUPBOX, 186, 5, 222, 291, -1);
+	Control(dlg, L"BUTTON", L"Controls", BS_GROUPBOX, 186, 5, 222, 322, -1);
 	d.list = Control(dlg, WC_LISTVIEWW, L"",
 	                 LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | tab | group, 194,
 	                 18, 206, 221, IDC_CONTROLS);
@@ -366,8 +373,8 @@ void Init(HWND dlg, Dialog &d) {
 	Control(dlg, L"BUTTON", L"Clear key", BS_PUSHBUTTON | tab, 334, 262, 66, 14, IDC_CLEAR);
 	Control(dlg, L"BUTTON", L"Reset controls to defaults", BS_PUSHBUTTON | tab, 194, 278, 112, 14, IDC_DEFAULTS);
 
-	Control(dlg, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | tab | group, 304, 302, 50, 14, IDOK);
-	Control(dlg, L"BUTTON", L"Cancel", BS_PUSHBUTTON | tab, 358, 302, 50, 14, IDCANCEL);
+	Control(dlg, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | tab | group, 304, 340, 50, 14, IDOK);
+	Control(dlg, L"BUTTON", L"Cancel", BS_PUSHBUTTON | tab, 358, 340, 50, 14, IDCANCEL);
 	SyncPadCombo(d);
 }
 
@@ -377,6 +384,7 @@ bool Apply(HWND dlg, Dialog &d) {
 	s.fullscreen = IsDlgButtonChecked(dlg, IDC_FULLSCREEN) == BST_CHECKED;
 	s.vsync = IsDlgButtonChecked(dlg, IDC_VSYNC) == BST_CHECKED;
 	s.aot = IsDlgButtonChecked(dlg, IDC_AOT) == BST_CHECKED;
+	s.crashReports = IsDlgButtonChecked(dlg, IDC_CRASH_REPORTS) == BST_CHECKED;
 	s.mute = IsDlgButtonChecked(dlg, IDC_MUTE) == BST_CHECKED;
 	s.volume = (int)SendDlgItemMessageW(dlg, IDC_VOLUME, TBM_GETPOS, 0, 0);
 	const int renderer = (int)SendDlgItemMessageW(dlg, IDC_RENDERER, CB_GETCURSEL, 0, 0);
@@ -404,6 +412,7 @@ bool Apply(HWND dlg, Dialog &d) {
 		MessageBoxW(dlg, (L"Could not write " + d.ini.wstring()).c_str(), L"Settings", MB_ICONERROR);
 		return false;
 	}
+	if (!s.crashReports) crash::ClearQueue(crash::DefaultDir());
 	d.s = s;
 	return true;
 }
@@ -478,7 +487,7 @@ bool ShowSettingsDialog(HWND owner, const fs::path &ini) {
 	d.ini = ini;
 	settings::Load(ini, d.s);
 	g_dlg = &d;
-	std::vector<WORD> tmpl = Template(L"PSPC Settings", 415, 322);
+	std::vector<WORD> tmpl = Template(L"PSPC Settings", 415, 360);
 	INT_PTR r = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), (LPCDLGTEMPLATEW)tmpl.data(), owner, DialogProc, 0);
 	g_dlg = nullptr;
 	return r == IDOK;

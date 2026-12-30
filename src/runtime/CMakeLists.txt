@@ -74,7 +74,8 @@ endif()
 # pspc_version.h: the version in CMakeLists.txt, for the programs and their resources.
 file(WRITE ${CMAKE_BINARY_DIR}/generated/pspc_version.h.tmp
 	"#pragma once\n#define PSPC_VERSION \"${PROJECT_VERSION}\"\n#define PSPC_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}\n"
-	"#define PSPC_VERSION_MINOR ${PROJECT_VERSION_MINOR}\n#define PSPC_VERSION_PATCH ${PROJECT_VERSION_PATCH}\n")
+	"#define PSPC_VERSION_MINOR ${PROJECT_VERSION_MINOR}\n#define PSPC_VERSION_PATCH ${PROJECT_VERSION_PATCH}\n"
+	"#define PSPC_BUILD_ID \"${PSPC_BUILD_ID}\"\n")
 file(COPY_FILE ${CMAKE_BINARY_DIR}/generated/pspc_version.h.tmp ${CMAKE_BINARY_DIR}/generated/pspc_version.h ONLY_IF_DIFFERENT)
 
 if(NOT ANDROID)

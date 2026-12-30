@@ -188,7 +188,17 @@ adhoc_server=localhost  # ad hoc server (host or host:port) to meet other player
 np_server=         # PSPC Network server (PSN stand-in); empty = games sign in locally as np_online_id
 np_online_id=      # your online ID; np_token= is written when you sign in (keep it private)
 infra_dns=         # optional revival DNS server for every game's online services
+crash_reports=0    # 1 = opt in to crash reports (call stack, system details, recent logs)
+crash_reports_asked=0  # internal: first-use crash-reporting prompt was answered
+crash_server=      # optional crash collector URL override (https:// only)
 ```
+
+Crash reporting is off by default and all-or-nothing: when enabled, PSPC saves a bounded
+report on host crashes and uploads it over HTTPS in the background to the configured
+collector (default `https://pspc.online`; non-HTTPS endpoints are rejected).
+Game files, saves and screenshots are never included; logs and paths are redacted. The
+launchers and Android ask once before enabling it, and Settings turns it back off (which
+clears queued reports). See [docs/crash-reporting.md](docs/crash-reporting.md).
 
 Inputs: up down left right cross circle square triangle l r start select home vol_up vol_down note screen analog_up
 analog_down analog_left analog_right. While playing: **F11** fullscreen, **F12** screenshot

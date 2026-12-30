@@ -60,7 +60,20 @@ into the app-private data directory on first start.
   in a private `:emulator` process that is retired after a game stops, so every launch starts
   with fresh runtime/HLE state while the library process stays alive.
 - **Settings.** Volume, touch-control visibility, networking, ad hoc server, reported firmware
-  version, and optional PSPC Network server/ID fields are stored in app preferences.
+  version, optional PSPC Network server/ID fields, and the opt-in "Send crash reports"
+  checkbox are stored in app preferences. Turning crash reports off clears queued reports.
+- **Crash reporting.** Off by default. The library asks once with Enable / No thanks;
+  `MainActivity` passes the saved boolean into `NativeBridge.nativeStart(...)`, and
+  `PspcApplication` installs a Java uncaught-exception handler that writes a schema 1 report
+  directly (`reports/<id>/report.json` + `stack.txt`) when enabled. Native crashes use the
+  shared POSIX signal capture and are finalized by `NativeBridge.nativeInit`. The crash
+  directory is `<app files>/pspc/state/crashes`; reports are bounded (20 reports / 64 MiB /
+  30 days) and uploaded over HTTPS only by `CrashUploader` on a background thread from
+  `MainActivity.onResume`, using `HttpsURLConnection` (independent of the runtime's
+  native transport). Cleartext traffic is disabled. Configure the collector with the
+  Gradle property/environment variable `PSPC_CRASH_URL` (default `https://pspc.online`,
+  passed to CMake and `BuildConfig`); a non-HTTPS or empty endpoint keeps reports local.
+  See [crash-reporting.md](crash-reporting.md).
 
 ## Android platform backends
 
@@ -81,7 +94,9 @@ into the app-private data directory on first start.
 - **Media:** `AMediaCodec` for MP3/AAC audio and H.264 video; `AImageDecoder` for JPEG and image
   decoding; `stb_truetype` with system fonts as the PPGE fallback.
 - **Networking:** plain HTTP over POSIX sockets with redirects, chunked decoding, timeouts and
-  cancellation. HTTPS is not implemented in the Android transport yet and reports a clear error.
+  cancellation. HTTPS is not implemented in the runtime's Android transport yet and reports a
+  clear error; the opt-in `CrashUploader` separately uses Java's `HttpsURLConnection` for
+  crash report uploads.
 - **Threads:** bionic has no `ucontext`, so guest thread scheduling uses a small AArch64/x86_64
   context-switch routine in `src/android/fiber_switch_*.S`, carrying the floating-point
   environment through `fenv_t`. Guest floating-point control maps between x86 MXCSR and
@@ -91,9 +106,10 @@ into the app-private data directory on first start.
 
 - Games run in the interpreter (`aot = false`); native AOT compilation needs a host compiler and
   is not available inside the app.
-- HTTPS and the online PSPC Network sign-in UI are not implemented. The settings fields expose
-  the existing server/ID configuration, and the runtime's plain-HTTP transport is used where
-  supported.
+- HTTPS and the online PSPC Network sign-in UI are not implemented for runtime networking.
+  The settings fields expose the existing server/ID configuration, and the runtime's
+  plain-HTTP transport is used where supported. Crash-report uploads use Java HTTPS and are
+  unaffected.
 - The XMB and firmware installation UI are not provided. Firmware-specific resources such as
   Sony PGF fonts are not bundled; games and homebrew that rely on the built-in HLE and fallback
   fonts run without them.

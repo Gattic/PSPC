@@ -173,6 +173,8 @@ static void ApplySettings(const settings::Settings &s, runtime::Options &o) {
 	o.npToken = s.npToken;
 	o.infraDns = s.infraDns;
 	o.gamePort = s.gamePort;
+	o.crashReports = s.crashReports;
+	o.crashServer = s.crashServer;
 }
 
 // The effective settings (after command-line overrides), at info level.

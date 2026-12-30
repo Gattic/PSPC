@@ -69,4 +69,10 @@ void RequestQuit();
 // Change the output volume (0-100) while a game is running.
 void SetVolume(int volume);
 
+// Host backend details included in crash reports.
+struct SdlInfo {
+	std::string version, video_driver, audio_driver;
+};
+SdlInfo GetSdlInfo();
+
 }  // namespace host

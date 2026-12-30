@@ -191,7 +191,7 @@ def main():
         state = home / "state/pspc"
         config.mkdir(parents=True)
         (config / "pspc.ini").write_text(
-            f"games_dir={games}\nhost_network_port={port}\nhost_network_lan=0\nrenderer=software\naot=1\nmute=1\nplugins=0\nnetwork=0\n"
+            f"games_dir={games}\nhost_network_port={port}\nhost_network_lan=0\nrenderer=software\naot=1\nmute=1\nplugins=0\nnetwork=0\ncrash_reports_asked=1\n"
         )
         plugins = data / "plugins/seplugins"
         plugins.mkdir(parents=True)

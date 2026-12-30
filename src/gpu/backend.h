@@ -13,6 +13,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "common/common.h"
@@ -44,6 +45,13 @@ class RenderBackend {
 public:
 	virtual ~RenderBackend() = default;
 	virtual const char *Name() const = 0;
+	// Backend-specific reproduction details (GPU vendor/renderer/version/driver); empty when unknown.
+	virtual void GetInfo(std::string *vendor, std::string *renderer, std::string *version, std::string *driver) const {
+		if (vendor) vendor->clear();
+		if (renderer) renderer->clear();
+		if (version) version->clear();
+		if (driver) driver->clear();
+	}
 
 	// The GE starts processing lists: guest memory may have been changed by the CPU since it last ran.
 	virtual void BeginRun() {}

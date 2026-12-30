@@ -968,7 +968,7 @@ settings/data by default, even in development builds. Windows keeps its existing
 | `$XDG_CONFIG_HOME/pspc` | `$HOME/.config/pspc` | `pspc.ini`, user `infrastructure.json` and `infra-dns.json` |
 | `$XDG_DATA_HOME/pspc` | `$HOME/.local/share/pspc` | `ms0`, `ms1`, `firmware/<profile>/flash0`, `firmware/<profile>/flash1`, `Games`, `plugins`, `screenshots`, hosted-server databases in `servers`; `host0` when booting without a program file |
 | `$XDG_CACHE_HOME/pspc` | `$HOME/.cache/pspc` | `aot`, `decrypted`, temporary native-build and firmware work directories |
-| `$XDG_STATE_HOME/pspc` | `$HOME/.local/state/pspc` | launcher/runtime job logs in `logs`, hosted-server logs in `servers` |
+| `$XDG_STATE_HOME/pspc` | `$HOME/.local/state/pspc` | launcher/runtime job logs in `logs`, hosted-server logs in `servers`, opt-in crash-report queue in `crashes` |
 
 Only absolute XDG overrides are used; relative overrides are ignored as required by XDG,
 not resolved against the caller's working directory. If a fallback is needed but HOME is
@@ -976,6 +976,17 @@ missing/relative, PSPC fails with an actionable error instead of writing in the 
 or installation directory. Relative `games_dir`/`plugins_dir` settings are resolved against
 the user data root in both runtime and GTK. Absolute configured paths and explicit runtime
 CLI paths (`--config`, `--memstick`, `--flash0`, `--flash1`, `--aot-dir`, etc.) remain honored.
+
+**Crash reporting** is opt-in (`crash_reports=1`) and uses
+`$XDG_STATE_HOME/pspc/crashes` for its bounded raw/report queue. The GTK launcher asks once
+(Enable / No thanks) after the window is shown and never on `--list`, `--help` or
+headless/display-less runs; Settings adds "Send crash reports" (turning it off clears the
+queue). The runtime/GTK launcher install POSIX signal handlers, capture registers, module
+build IDs, environment/renderer/SDL details and recent logs, and upload pending reports in
+the background over HTTPS to the configured collector (build default
+`https://pspc.online` from CMake `PSPC_CRASH_URL`, overridden by `crash_server` or the
+`PSPC_CRASH_URL` environment variable; HTTP URLs are rejected). See
+[crash-reporting.md](crash-reporting.md).
 
 Executables and the AOT SDK remain installation resources. The nearest executable ancestor
 containing `data/nids.csv` identifies the immutable resource root (`data/`, `tools/`,

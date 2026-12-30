@@ -3,6 +3,11 @@ plugins {
 }
 
 def pspcDataDir = rootProject.file('../data')
+def pspcCrashUrl = (project.findProperty('PSPC_CRASH_URL') ?: System.getenv('PSPC_CRASH_URL') ?: 'https://pspc.online').toString().trim()
+if (pspcCrashUrl && !pspcCrashUrl.startsWith('https://')) {
+    throw new GradleException('PSPC_CRASH_URL must use https://')
+}
+def pspcCrashUrlEscaped = pspcCrashUrl.replace('\\', '\\\\').replace('"', '\\"')
 def generatedAssets = file("$buildDir/generated/pspcAssets")
 
 tasks.register('copyPspcData', Copy) {
@@ -27,12 +32,13 @@ android {
         targetSdk 36
         versionCode 1
         versionName '0.1.2'
+        buildConfigField 'String', 'PSPC_CRASH_URL', "\"${pspcCrashUrlEscaped}\""
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'
         }
         externalNativeBuild {
             cmake {
-                arguments '-DPSPC_BUILD_RUNTIME=ON', '-DPSPC_BUILD_TESTS=OFF'
+                arguments '-DPSPC_BUILD_RUNTIME=ON', '-DPSPC_BUILD_TESTS=OFF', "-DPSPC_CRASH_URL=${pspcCrashUrl}"
                 // Android's Debug CMake build type defaults to -O0, which makes the software
                 // rasterizer and interpreter unusably slow on emulators; keep debug symbols but
                 // optimize native code for every variant.
@@ -53,6 +59,10 @@ android {
             assets.srcDirs += [generatedAssets]
             jniLibs.srcDirs += [file("$buildDir/generated/pspcJniLibs")]
         }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     buildTypes {

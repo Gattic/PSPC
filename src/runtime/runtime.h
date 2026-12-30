@@ -89,6 +89,9 @@ struct Options {
 	int gamePort = 0;
 	// Run a network selftest scenario ("name[:args]", hle/modules/net_selftest.h) instead of a file.
 	std::string netSelftest;
+	// Opt-in crash reporting (docs/crash-reporting-plan.md): default off.
+	bool crashReports = false;
+	std::string crashServer;  // collector URL override; empty = build default
 };
 
 // Boots the program and runs until it exits. Returns the exit code.

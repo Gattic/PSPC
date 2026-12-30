@@ -183,6 +183,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 			--compiler ${CMAKE_CXX_COMPILER})
 		set_tests_properties(aot_runtime PROPERTIES TIMEOUT 180)
 	endif()
+	if(TARGET pspc)
+		add_test(NAME crash_runtime COMMAND ${Python3_EXECUTABLE} -I
+			${CMAKE_CURRENT_SOURCE_DIR}/runtime/test_crash_runtime.py --pspc $<TARGET_FILE:pspc>)
+		set_tests_properties(crash_runtime PROPERTIES TIMEOUT 90)
+	endif()
 	if(TARGET pspc-launcher)
 		add_test(NAME launcher_cli COMMAND ${Python3_EXECUTABLE} -I
 			${CMAKE_CURRENT_SOURCE_DIR}/launcher/test_cli.py $<TARGET_FILE:pspc-launcher>)

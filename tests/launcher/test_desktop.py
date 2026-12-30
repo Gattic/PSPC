@@ -115,7 +115,7 @@ def main():
                 saved.write_bytes(b'do-not-touch-user-data')
                 config = home / 'config/pspc/pspc.ini'
                 config.parent.mkdir(parents=True)
-                config.write_text('host_network=0\nhost_sfco=0\nhost_adhoc=0\nhost_gamespy=0\nnetwork=0\n')
+                config.write_text('host_network=0\nhost_sfco=0\nhost_adhoc=0\nhost_gamespy=0\nnetwork=0\ncrash_reports_asked=1\n')
                 run(command + ['install'], env, work)
                 original = entry.read_bytes()
                 run(command + ['install'], env, work)

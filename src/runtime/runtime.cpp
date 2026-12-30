@@ -13,7 +13,10 @@
 
 #include "common/fileutil.h"
 #include "common/app_paths.h"
+#include "common/crash.h"
 #include "common/log.h"
+#include "net/crash_upload.h"
+#include "pspc_version.h"
 #include "fs/block_device.h"
 #include "fs/iso_fs.h"
 #include "fs/param_sfo.h"
@@ -127,13 +130,23 @@ struct BootTarget {
 	// PARAM.SFO MEMSIZE = 1: the game asks for the PSP-2000's extra user memory, which the
 	// firmware grants on a 64 MB model.
 	bool largeMemory = false;
+	std::string gameId, gameTitle;
 };
 
 u32 Rd32(const u8 *p) { u32 v; memcpy(&v, p, 4); return v; }
 
-bool SfoWantsLargeMemory(const u8 *data, size_t size) {
+void ReadSfoMeta(const u8 *data, size_t size, BootTarget &bt) {
 	vfs::ParamSfo sfo;
-	return sfo.Parse(data, size) && sfo.GetInt("MEMSIZE") == 1;
+	if (!sfo.Parse(data, size)) return;
+	bt.largeMemory = sfo.GetInt("MEMSIZE") == 1;
+	bt.gameId = sfo.GetString("DISC_ID");
+	bt.gameTitle = sfo.GetString("TITLE");
+}
+
+std::string FirmwareString(u32 fw) {
+	char b[32];
+	snprintf(b, sizeof(b), "%u.%u%u", fw >> 24, (fw >> 16) & 0xFF, (fw >> 8) & 0xFF);
+	return b;
 }
 
 fs::path Host0Root(const Options &o) {
@@ -192,7 +205,7 @@ bool PrepareBoot(const Options &o, BootTarget &bt) {
 		bt.pspPath = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
 		bt.cwd = "disc0:/PSP_GAME/USRDIR";
 		std::vector<u8> sfo;
-		if (io::ReadFile("disc0:/PSP_GAME/PARAM.SFO", sfo)) bt.largeMemory = SfoWantsLargeMemory(sfo.data(), sfo.size());
+		if (io::ReadFile("disc0:/PSP_GAME/PARAM.SFO", sfo)) ReadSfoMeta(sfo.data(), sfo.size(), bt);
 		if (!io::ReadFile(bt.pspPath, bt.image) || bt.image.empty() || bt.image[0] == 0) {
 			// Some discs ship a plain BOOT.BIN alongside the encrypted EBOOT.BIN.
 			std::vector<u8> boot;
@@ -225,7 +238,7 @@ bool PrepareBoot(const Options &o, BootTarget &bt) {
 		const u64 sfoOff = Rd32(&pbp[8]), sfoEnd = Rd32(&pbp[12]);
 		if (sfoOff < sfoEnd && sfoEnd <= size && sfoEnd - sfoOff <= vfs::kMaxMetadataBytes) {
 			std::vector<u8> sfo((size_t)(sfoEnd - sfoOff));
-			if (src->ReadAt(sfoOff, sfo.data(), sfo.size()) == sfo.size()) bt.largeMemory = SfoWantsLargeMemory(sfo.data(), sfo.size());
+			if (src->ReadAt(sfoOff, sfo.data(), sfo.size()) == sfo.size()) ReadSfoMeta(sfo.data(), sfo.size(), bt);
 		}
 		bt.pspPath = "ms0:/PSP/GAME/" + PathToUtf8(file.parent_path().filename()) + "/EBOOT.PBP";
 		bt.cwd = "host0:/";
@@ -432,8 +445,57 @@ void ReleaseRendererWindow() {
 }
 #endif
 
+void PublishRendererInfo(const Options &o) {
+#if PSPC_HAVE_GPU
+	gpu::RenderBackend *active = gpu::GetRenderBackend();
+	std::string vendor, renderer, version, driver;
+	if (active) active->GetInfo(&vendor, &renderer, &version, &driver);
+	crash::SetRendererInfo(RendererName(o), active ? active->Name() : "software", vendor, renderer, version, driver);
+#else
+	crash::SetRendererInfo(RendererName(o), "software", "", "", "", "");
+#endif
+}
+
 int RunOnce(const Options &o, BootTarget bt) {
 	backtrace::InstallFatalHook();
+	if (o.crashReports) {
+		crash::Config cc;
+		cc.enabled = true;
+		cc.dir = crash::DefaultDir();
+		cc.process = "runtime";
+		cc.endpoint = o.crashServer;
+		cc.firmware = FirmwareString(o.firmwareVersion);
+		cc.aot = o.aot;
+		cc.plugins = o.plugins;
+		cc.renderScale = o.renderScale;
+		cc.textureFilter = o.textureFilter;
+		cc.textureUpscale = o.textureUpscale;
+		cc.windowScale = o.windowScale;
+		cc.fullscreen = o.fullscreen;
+		cc.vsync = o.vsync;
+		if (!o.npToken.empty()) cc.secrets.push_back(o.npToken);
+		crash::Start(cc);
+		crash::SetGuestSnapshotProvider([]() {
+			if (auto *t = sched::Current())
+				crash::SetGuestSnapshot(t->name.c_str(), t->uid, t->ctx.pc, t->ctx.r[31], t->ctx.r[29],
+				                        display::Vcount(), hostsys::MonotonicUs() / 1000);
+		});
+		const std::string mode = o.vsh ? (o.recovery ? "recovery" : "xmb") : !o.netSelftest.empty() ? "net-selftest" : "game";
+		crash::SetGameInfo(bt.gameId, bt.gameTitle, mode);
+		auto sdlInfo = host::GetSdlInfo();
+		crash::SetHostInfo(sdlInfo.version, sdlInfo.video_driver, sdlInfo.audio_driver);
+		PublishRendererInfo(o);
+#if !defined(__ANDROID__)
+		static bool uploadScheduled = false;
+		if (!uploadScheduled) {
+			uploadScheduled = true;
+			crash::UploadPendingAsync(crash::DefaultDir(), crash::ResolveEndpoint(o.crashServer),
+			                          std::string("PSPC/") + PSPC_VERSION, cc.secrets, cc.home);
+		}
+#endif
+	} else {
+		crash::ClearQueue(crash::DefaultDir());
+	}
 	if (!mem::Init((u32)o.ramMB << 20)) Fatal("Cannot reserve guest memory");
 	const bool xmb = o.vsh && o.bootPath.empty() && o.netSelftest.empty();
 	const bool largeMemory = o.largeUserMemory >= 0 ? o.largeUserMemory != 0 : xmb || bt.largeMemory;
@@ -452,6 +514,7 @@ int RunOnce(const Options &o, BootTarget bt) {
 	if (RendererName(o) == "none")
 		LOGI("RUNTIME", "Renderer none: display lists run, nothing is drawn");
 	SetUpRenderer(o);
+	PublishRendererInfo(o);
 #endif
 	sched::Init(o.fastTime);
 	io::Init();
@@ -512,6 +575,12 @@ int RunOnce(const Options &o, BootTarget bt) {
 		ctrl::OnVblank();
 		ReportGpuStats();
 		const u32 v = display::Vcount();
+		if (crash::Enabled()) {
+			if (auto *t = sched::Current()) {
+				crash::SetGuestSnapshot(t->name.c_str(), t->uid, t->ctx.pc, t->ctx.r[31], t->ctx.r[29], v,
+				                        hostsys::MonotonicUs() / 1000);
+			}
+		}
 		if (!dumpDir.empty() && v % dumpEvery == 0) DumpFrame(dumpDir);
 		// After that VBlank's frame is dumped: the same stopping point in game time whatever the
 		// host's speed (checkpoint runs of tools/smoke_games.py).
@@ -587,6 +656,10 @@ int RunOnce(const Options &o, BootTarget bt) {
 	     (unsigned long long)interp::InstructionCount(), mem::BadAccessCount());
 	if (logging::g_level <= LogLevel::Info) hle::DumpUnimplementedStats();
 	WriteAotHints();
+	if (crash::Enabled()) {
+		crash::SetGuestSnapshotProvider(nullptr);
+		crash::Stop();
+	}
 	return rc;
 }
 

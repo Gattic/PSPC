@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "frontend/gtk_dialogs.h"
+#include "common/crash.h"
 #include "common/seplugins.h"
 #include "common/app_paths.h"
 #include "frontend/servers.h"
@@ -156,7 +157,8 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 									  "mute",		  "network",
 									  "host_network", "host_network_lan",
 									  "host_sfco",	  "host_sfco_allow_local",
-									  "host_gamespy", "host_adhoc"};
+									  "host_gamespy", "host_adhoc",
+									  "crash_reports"};
 	struct Field {
 		std::string key;
 		GtkWidget *widget;
@@ -164,7 +166,7 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 	};
 	std::vector<Field> fields;
 	for (const auto &key : settings::Keys()) {
-		if (key == "np_token")
+		if (key == "np_token" || key == "crash_reports_asked")
 			continue;
 		int page = key.starts_with("key.")	 ? 1
 				   : key.starts_with("pad.") ? 2
@@ -175,6 +177,7 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 		int row = rows[page]++;
 		std::string label = key;
 		std::replace(label.begin(), label.end(), '_', ' ');
+		if (key == "crash_reports") label = "Send crash reports";
 		for (size_t i = 0; i < settings::kNumControls; ++i)
 			if (key == "key." + std::string(settings::kControls[i].name) ||
 				key == "pad." + std::string(settings::kControls[i].name))
@@ -184,6 +187,13 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 		if (check) {
 			widget = gtk_check_button_new_with_label(label.c_str());
 			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), settings::Get(settings, key) == "1");
+			if (key == "crash_reports") {
+				const std::string endpoint = crash::ResolveEndpoint(settings.crashServer);
+				std::string tip = "Capture crash call stacks and environment details and upload them to the PSPC crash collector";
+				if (!endpoint.empty()) tip += " at " + endpoint;
+				tip += ". No game files, saves or screenshots. Turning this off clears queued reports.";
+				gtk_widget_set_tooltip_text(widget, tip.c_str());
+			}
 			gtk_grid_attach(GTK_GRID(grids[page]), widget, 0, row, 2, 1);
 		} else {
 			widget = Entry(grids[page], row, label, settings::Get(settings, key));
@@ -198,6 +208,8 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 				hint = "auto, nearest, linear";
 			if (key == "texture_upscale")
 				hint = "xBR factor: 1 (off), 2, 3, 4";
+			if (key == "crash_server")
+				hint = "Optional crash collector URL override (https:// only); empty uses the built-in endpoint";
 			if (hint)
 				gtk_widget_set_tooltip_text(widget, hint);
 		}
@@ -219,8 +231,10 @@ void Settings(GtkWindow *parent, settings::Settings &settings) {
 		}
 		if (updated.npServer != settings.npServer)
 			updated.npToken.clear();
-		if (Save(GTK_WINDOW(dialog), settings, updated))
+		if (Save(GTK_WINDOW(dialog), settings, updated)) {
+			if (!settings.crashReports) crash::ClearQueue(crash::DefaultDir());
 			break;
+		}
 	}
 	gtk_widget_destroy(dialog);
 }

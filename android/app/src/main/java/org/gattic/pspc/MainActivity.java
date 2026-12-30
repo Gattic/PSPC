@@ -64,6 +64,60 @@ public class MainActivity extends Activity {
         findViewById(R.id.buttonSettings).setOnClickListener(v -> showSettings());
         findViewById(R.id.buttonAddFolder).setOnClickListener(v -> pickFolder());
         refresh();
+        maybePromptCrashReporting();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        CrashUploader.uploadAsync(this, executor);
+    }
+
+    private void maybePromptCrashReporting() {
+        if (PspcEnv.crashAsked(this)) return;
+        final SharedPreferences prefs = PspcEnv.prefs(this);
+        String host = endpointHost(PspcEnv.crashEndpoint(this));
+        String message = "If PSPC crashes, it can save a report with the crash call stack, what the game and runtime "
+                + "were doing, your OS, graphics backend, hardware details and recent log messages";
+        if (!host.isEmpty()) message += ", and send it to the PSPC crash collector at " + host;
+        else message += " and keep it on this device for your review";
+        message += ". Game files, saves and screenshots are not included. You can turn this off any time in Settings.";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Help improve PSPC by sharing crash reports?")
+                .setMessage(message)
+                .setPositiveButton("Enable", (d, which) -> {
+                    prefs.edit().putBoolean(PspcEnv.KEY_CRASH_REPORTS, true)
+                            .putBoolean(PspcEnv.KEY_CRASH_ASKED, true).apply();
+                    CrashUploader.uploadAsync(this, executor);
+                })
+                .setNegativeButton("No thanks", (d, which) -> declineCrashPrompt(prefs))
+                .setOnCancelListener(d -> declineCrashPrompt(prefs))
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
+        });
+        dialog.show();
+    }
+
+    private void declineCrashPrompt(SharedPreferences prefs) {
+        prefs.edit().putBoolean(PspcEnv.KEY_CRASH_REPORTS, false)
+                .putBoolean(PspcEnv.KEY_CRASH_ASKED, true).apply();
+        CrashUploader.clearQueue(this);
+    }
+
+    private static String endpointHost(String endpoint) {
+        if (endpoint == null || endpoint.isEmpty()) return "";
+        int start = endpoint.indexOf("://");
+        start = start < 0 ? 0 : start + 3;
+        int end = endpoint.length();
+        for (char c : new char[]{'/', '?', '#'}) {
+            int at = endpoint.indexOf(c, start);
+            if (at >= 0 && at < end) end = at;
+        }
+        String host = endpoint.substring(start, end);
+        int at = host.lastIndexOf('@');
+        return at >= 0 ? host.substring(at + 1) : host;
     }
 
     private void pickFolder() {
@@ -241,6 +295,22 @@ public class MainActivity extends Activity {
         network.setChecked(PspcEnv.network(this));
         root.addView(network);
 
+        CheckBox crash = new CheckBox(this);
+        crash.setText("Send crash reports");
+        crash.setTextColor(Color.WHITE);
+        crash.setChecked(PspcEnv.crashReports(this));
+        root.addView(crash);
+        TextView crashNote = new TextView(this);
+        String crashHost = endpointHost(PspcEnv.crashEndpoint(this));
+        crashNote.setText("Crash reports include a call stack, what the game and runtime were doing, your OS, graphics "
+                + "backend, hardware details and recent log messages; no game files, saves or screenshots. "
+                + (crashHost.isEmpty() ? "Reports stay on this device until a collector endpoint is configured. "
+                : "Reports are sent over HTTPS to the PSPC crash collector at " + crashHost + ". ")
+                + "Turning this off clears queued reports.");
+        crashNote.setTextSize(12);
+        crashNote.setTextColor(Color.LTGRAY);
+        root.addView(crashNote);
+
         EditText adhoc = addField(root, "Ad hoc server (host or host:port)", prefs.getString(PspcEnv.KEY_ADHOC, "localhost"), false);
         EditText firmware = addField(root, "Firmware version reported to games", prefs.getString(PspcEnv.KEY_FIRMWARE, "6.60"), false);
         EditText npServer = addField(root, "PSPC Network server (http://…, optional)", prefs.getString(PspcEnv.KEY_NP_SERVER, ""), false);
@@ -275,15 +345,20 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "Firmware must look like 6.60", Toast.LENGTH_SHORT).show();
                     return;
                 }
+                boolean crashEnabled = crash.isChecked();
                 prefs.edit()
                         .putInt(PspcEnv.KEY_VOLUME, volume.getProgress())
                         .putBoolean(PspcEnv.KEY_TOUCH, touch.isChecked())
                         .putBoolean(PspcEnv.KEY_NETWORK, network.isChecked())
+                        .putBoolean(PspcEnv.KEY_CRASH_REPORTS, crashEnabled)
+                        .putBoolean(PspcEnv.KEY_CRASH_ASKED, true)
                         .putString(PspcEnv.KEY_ADHOC, adhoc.getText().toString().trim())
                         .putString(PspcEnv.KEY_FIRMWARE, fw)
                         .putString(PspcEnv.KEY_NP_SERVER, npServer.getText().toString().trim())
                         .putString(PspcEnv.KEY_NP_ID, npId.getText().toString().trim())
                         .apply();
+                if (crashEnabled) CrashUploader.uploadAsync(this, executor);
+                else CrashUploader.clearQueue(this);
                 dialog.dismiss();
             });
         });

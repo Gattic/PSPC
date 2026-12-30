@@ -36,6 +36,13 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 option(PSPC_BUILD_TESTS "Build unit tests" ON)
 option(PSPC_BUILD_RUNTIME "Build the runtime and graphical launcher" ON)
+set(PSPC_CRASH_URL "https://pspc.online" CACHE STRING "Default crash collector base URL (https://; empty = local capture only)")
+# Release metadata: short commit id for crash reports (best effort; source tarballs have none).
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+	OUTPUT_VARIABLE PSPC_BUILD_ID OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT PSPC_BUILD_ID)
+	set(PSPC_BUILD_ID "unknown")
+endif()
 
 if(MSVC)
 	add_compile_options(/W3 /permissive- /Zc:preprocessor /utf-8 /wd4100 /wd4244 /wd4267 /wd4146 /wd4996)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "common/host.h"
+#include "common/crash.h"
 #include "common/fileutil.h"
 #include "common/log.h"
 #include <chrono>
@@ -173,10 +174,12 @@ bool StartProcess(const std::vector<std::string> &args, const fs::path &workingD
 }
 void *OpenModule(const fs::path &path) {
 #ifdef _WIN32
-	return LoadLibraryW(path.c_str());
+	void *m = LoadLibraryW(path.c_str());
 #else
-	return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+	void *m = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
+	if (m && crash::Enabled()) crash::RefreshModules();
+	return m;
 }
 void *ModuleSymbol(void *module, const char *name) {
 #ifdef _WIN32
@@ -191,6 +194,7 @@ void CloseModule(void *module) {
 #else
 	dlclose(module);
 #endif
+	if (crash::Enabled()) crash::RefreshModules();
 }
 
 #ifdef _WIN32

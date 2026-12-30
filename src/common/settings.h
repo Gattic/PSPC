@@ -67,6 +67,10 @@ struct Settings {
 	bool hostGameSpy = false;       // the GameSpy server (Star Wars Battlefront: Elite Squadron)
 	std::string hostGameSpyAddress; // the address players on other PCs reach it at ("" = this PC's LAN address)
 	bool hostAdhoc = false;         // the ad hoc server (pspc --adhoc-server)
+	// Crash reporting (docs/crash-reporting-plan.md): explicit opt-in, default off.
+	bool crashReports = false;      // collect and upload crash reports
+	bool crashReportsAsked = false; // the first-use prompt was answered (internal marker)
+	std::string crashServer;        // collector URL override ("" = build default)
 	// One comma-separated binding list per kControls entry ("" = unbound).
 	std::vector<std::string> keys, pads;
 	Settings();

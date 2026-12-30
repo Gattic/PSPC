@@ -57,6 +57,7 @@ SDL_AudioDeviceID g_audio = 0;
 std::atomic<int> g_volume{100};
 std::mutex g_onQuitMutex;
 std::function<void()> g_onQuit;
+SdlInfo g_sdlInfo;
 
 // Bindings resolved from the Config, one per settings::kControls entry (host thread only).
 struct Binding {
@@ -157,6 +158,8 @@ void SaveScreenshot(const Config &cfg, const u32 *px, int w, int h) {
 
 bool IsHeadless() { return g_headless; }
 
+SdlInfo GetSdlInfo() { return g_sdlInfo; }
+
 int Run(const Config &cfg, const std::function<int()> &emulation, const std::function<void()> &onQuit) {
 	g_headless = cfg.headless;
 	g_cfg = cfg;
@@ -178,6 +181,15 @@ int Run(const Config &cfg, const std::function<int()> &emulation, const std::fun
 			g_onQuit = nullptr;
 		}
 		return r;
+	}
+	{
+		SDL_version sv{};
+		SDL_GetVersion(&sv);
+		g_sdlInfo.version = std::to_string(sv.major) + "." + std::to_string(sv.minor) + "." + std::to_string(sv.patch);
+		const char *video = SDL_GetCurrentVideoDriver();
+		const char *audio = SDL_GetCurrentAudioDriver();
+		g_sdlInfo.video_driver = video ? video : "";
+		g_sdlInfo.audio_driver = audio ? audio : "";
 	}
 	ResolveBindings(cfg);
 	g_volume = std::clamp(cfg.volume, 0, 100);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "common/fileutil.h"
 #include "common/app_paths.h"
+#include "common/crash.h"
 #include "common/settings.h"
 #include "common/firmware.h"
 #include "frontend/child_process.h"
@@ -8,12 +9,15 @@
 #include "frontend/gtk_dialogs.h"
 #include "frontend/native_cache.h"
 #include "frontend/servers.h"
+#include "net/crash_upload.h"
 #include "pspc_sem_version.h"
 #include "pspc_version.h"
 #include <algorithm>
 #include <cstdio>
 #include <gtk/gtk.h>
 #include <memory>
+
+void SyncLauncherCrash();
 
 namespace {
 namespace fs = std::filesystem;
@@ -22,6 +26,8 @@ fs::path exeDir, resourceDir, gamesDir;
 settings::Settings config;
 GtkWidget *window, *list, *search, *status, *output;
 bool closing = false;
+bool launcherCrashStarted = false;
+bool launcherUploadStarted = false;
 struct Job {
 	struct WorkDirectory {
 		fs::path path;
@@ -485,6 +491,7 @@ void Show() {
 	});
 	gtkui::Button(toolbar, "Settings / Input", [] {
 		gtkui::Settings(GTK_WINDOW(window), config);
+		SyncLauncherCrash();
 		gamesDir = apppaths::DataPath(config.gamesDir.empty() ? "Games" : config.gamesDir);
 		Refresh();
 	});
@@ -562,6 +569,91 @@ void Show() {
 	fflush(stdout);
 }
 } // namespace
+
+namespace {
+std::string EndpointHost(const std::string &endpoint) {
+	if (endpoint.empty()) return "";
+	size_t start = endpoint.find("://");
+	start = start == std::string::npos ? 0 : start + 3;
+	size_t end = endpoint.find_first_of("/?#", start);
+	std::string host = endpoint.substr(start, end == std::string::npos ? std::string::npos : end - start);
+	const size_t at = host.rfind('@');
+	if (at != std::string::npos) host = host.substr(at + 1);
+	return host;
+}
+
+void MaybePromptCrashReporting(GtkWindow *parent) {
+	if (config.crashReportsAsked) return;
+	auto *dialog = gtk_dialog_new_with_buttons("PSPC Crash Reports", parent,
+	                                          (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+	                                          "No thanks", GTK_RESPONSE_CANCEL, "Enable", GTK_RESPONSE_ACCEPT, nullptr);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+	if (GtkWidget *enable = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT))
+		gtk_style_context_add_class(gtk_widget_get_style_context(enable), "suggested-action");
+	auto *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_container_set_border_width(GTK_CONTAINER(box), 18);
+	auto *heading = gtk_label_new("Help improve PSPC by sharing crash reports?");
+	gtk_label_set_xalign(GTK_LABEL(heading), 0);
+	gtk_style_context_add_class(gtk_widget_get_style_context(heading), "title");
+	atk_object_set_name(gtk_widget_get_accessible(heading), "Help improve PSPC by sharing crash reports?");
+	gtk_box_pack_start(GTK_BOX(box), heading, FALSE, FALSE, 0);
+	const std::string host = EndpointHost(crash::ResolveEndpoint(config.crashServer));
+	std::string body = "If PSPC crashes, it can save a report with the crash call stack, what the game and runtime were doing, "
+	                   "your OS, graphics backend, hardware details and recent log messages";
+	if (!host.empty()) body += ", and send it to the PSPC crash collector at " + host;
+	else body += " and keep it on this device for your review";
+	body += ". Game files, saves and screenshots are not included. You can turn this off any time in Settings.";
+	auto *text = gtk_label_new(body.c_str());
+	gtk_label_set_line_wrap(GTK_LABEL(text), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(text), 58);
+	gtk_label_set_xalign(GTK_LABEL(text), 0);
+	atk_object_set_name(gtk_widget_get_accessible(text), "Crash reporting consent");
+	gtk_box_pack_start(GTK_BOX(box), text, FALSE, FALSE, 0);
+	gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), box);
+	gtk_widget_show_all(dialog);
+	const int response = gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+	settings::Settings updated = config;
+	updated.crashReports = response == GTK_RESPONSE_ACCEPT;
+	updated.crashReportsAsked = true;
+	if (settings::Save(settings::DefaultPath(), updated)) {
+		config = updated;
+		if (!config.crashReports) crash::ClearQueue(crash::DefaultDir());
+	} else {
+		gtkui::Message(parent, "Cannot save the crash reporting choice to pspc.ini.");
+	}
+}
+} // namespace
+
+void SyncLauncherCrash() {
+	if (config.crashReports) {
+		crash::Config cfg;
+		cfg.enabled = true;
+		cfg.dir = crash::DefaultDir();
+		cfg.process = "launcher";
+		cfg.endpoint = config.crashServer;
+		cfg.firmware = config.firmware;
+		cfg.aot = config.aot;
+		cfg.renderScale = config.renderScale;
+		cfg.textureFilter = config.textureFilter;
+		cfg.textureUpscale = config.textureUpscale;
+		cfg.windowScale = config.scale;
+		cfg.fullscreen = config.fullscreen;
+		cfg.vsync = config.vsync;
+		if (!config.npToken.empty()) cfg.secrets.push_back(config.npToken);
+		crash::Start(cfg);
+		launcherCrashStarted = true;
+		if (!launcherUploadStarted) {
+			launcherUploadStarted = true;
+			crash::UploadPendingAsync(crash::DefaultDir(), crash::ResolveEndpoint(config.crashServer),
+			                          std::string("PSPC/") + PSPC_VERSION, cfg.secrets, cfg.home);
+		}
+	} else {
+		if (launcherCrashStarted || crash::Enabled()) crash::Stop();
+		launcherCrashStarted = false;
+		crash::ClearQueue(crash::DefaultDir());
+	}
+}
 int main(int argc, char **argv) {
 	bool listOnly = false;
 	for (int i = 1; i < argc; ++i) {
@@ -597,6 +689,8 @@ int main(int argc, char **argv) {
 		}
 		fs::create_directories(apppaths::DataRoot());
 		Show();
+		MaybePromptCrashReporting(GTK_WINDOW(window));
+		SyncLauncherCrash();
 		gtk_main();
 		servers::StopAll();
 		build.reset();

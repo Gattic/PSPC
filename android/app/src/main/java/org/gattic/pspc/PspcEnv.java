@@ -20,6 +20,9 @@ final class PspcEnv {
     static final String KEY_NP_SERVER = "np_server";
     static final String KEY_NP_ID = "np_online_id";
     static final String KEY_FOLDER_URI = "folder_uri";
+    static final String KEY_CRASH_REPORTS = "crash_reports";
+    static final String KEY_CRASH_ASKED = "crash_reports_asked";
+    static final String KEY_CRASH_SERVER = "crash_server";
 
     private PspcEnv() {}
 
@@ -33,6 +36,10 @@ final class PspcEnv {
 
     static File cacheDir(Context c) {
         return new File(root(c), "cache");
+    }
+
+    static File crashDir(Context c) {
+        return new File(root(c), "state/crashes");
     }
 
     static File contentDir(Context c) {
@@ -148,5 +155,24 @@ final class PspcEnv {
     static String folderUri(Context c) {
         String v = prefs(c).getString(KEY_FOLDER_URI, "");
         return v == null ? "" : v;
+    }
+
+    static boolean crashReports(Context c) {
+        return prefs(c).getBoolean(KEY_CRASH_REPORTS, false);
+    }
+
+    static boolean crashAsked(Context c) {
+        return prefs(c).getBoolean(KEY_CRASH_ASKED, false);
+    }
+
+    static String crashEndpoint(Context c) {
+        String v = prefs(c).getString(KEY_CRASH_SERVER, "");
+        if (v != null) {
+            v = v.trim();
+            if (v.startsWith("https://") && v.length() > 8) return v;
+        }
+        String built = BuildConfig.PSPC_CRASH_URL;
+        built = built == null ? "" : built.trim();
+        return built.startsWith("https://") && built.length() > 8 ? built : "";
     }
 }

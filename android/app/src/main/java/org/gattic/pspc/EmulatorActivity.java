@@ -180,7 +180,8 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         String npId = PspcEnv.npOnlineId(this);
         String npToken = PspcEnv.prefs(this).getString("np_token", "");
         int rc = NativeBridge.nativeStart(filePath, memstick, flash0, flash1, host0, dataDir, cacheDir,
-                decryptTool, adhoc, npServer, npId, npToken, volume, network, firmware, fileFd);
+                decryptTool, adhoc, npServer, npId, npToken, volume, network, firmware, fileFd,
+                PspcEnv.crashReports(this));
         if (rc != 0) {
             Toast.makeText(this, rc == -1 ? "A game is already running" : "Cannot start PSPC runtime ("
                     + rc + ")", Toast.LENGTH_LONG).show();

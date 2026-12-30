@@ -97,6 +97,17 @@ TEST(settings_set_validates) {
 	CHECK(settings::Set(s, "host_gamespy_address", "gs.example.org") && s.hostGameSpyAddress == "gs.example.org" &&
 	      settings::Get(s, "host_gamespy_address") == "gs.example.org");
 	CHECK(settings::Set(s, "host_adhoc", "1") && settings::Get(s, "host_adhoc") == "1");
+	// Opt-in crash reporting, first-use prompt state and endpoint override.
+	CHECK(!s.crashReports && !s.crashReportsAsked && s.crashServer.empty());
+	CHECK(settings::Set(s, "crash_reports", "1") && s.crashReports && settings::Get(s, "crash_reports") == "1");
+	CHECK(settings::Set(s, "crash_reports_asked", "true") && s.crashReportsAsked);
+	CHECK(settings::Set(s, "crash_server", " https://crash.example/ ") && s.crashServer == "https://crash.example/");
+	CHECK(!settings::Set(s, "crash_server", "http://crash.example/"));
+	CHECK(!settings::Set(s, "crash_server", "ftp://bad/"));
+	CHECK(!settings::Set(s, "crash_server", "https://"));
+	CHECK(s.crashServer == "https://crash.example/");
+	CHECK(settings::Set(s, "crash_server", "") && s.crashServer.empty());
+	CHECK(settings::Set(s, "crash_reports", "0") && !s.crashReports);
 }
 
 TEST(settings_lists) {

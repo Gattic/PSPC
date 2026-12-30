@@ -12,7 +12,13 @@ add_library(pspc_common STATIC
 	common/seplugins.cpp
 	common/settings.cpp
 	common/sha1.cpp
+	common/crash.cpp
 )
+if(WIN32)
+	target_sources(pspc_common PRIVATE common/crash_platform_win.cpp)
+else()
+	target_sources(pspc_common PRIVATE common/crash_platform_posix.cpp)
+endif()
 if(ANDROID)
 	if(ANDROID_ABI STREQUAL "arm64-v8a")
 		target_sources(pspc_common PRIVATE android/fiber_switch_arm64.S)
@@ -20,7 +26,8 @@ if(ANDROID)
 		target_sources(pspc_common PRIVATE android/fiber_switch_x86_64.S)
 	endif()
 endif()
-target_include_directories(pspc_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(pspc_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_compile_definitions(pspc_common PUBLIC PSPC_CRASH_URL_DEFAULT="${PSPC_CRASH_URL}")
 target_link_libraries(pspc_common PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 file(GLOB PSPC_VFPU_EXTRA_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/allegrex/vfpu_*.cpp)

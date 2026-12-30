@@ -459,6 +459,8 @@ int Run(const Config &cfg, const std::function<int()> &emulation, const std::fun
 	return result;
 }
 
+SdlInfo GetSdlInfo() { return {"", "android-egl", "aaudio"}; }
+
 void RequestQuit() {
 	std::function<void()> fn;
 	{

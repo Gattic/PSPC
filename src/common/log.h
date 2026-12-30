@@ -16,6 +16,12 @@ void Write(LogLevel level, const char *category, const char *fmt, ...);
 void GuestOutput(const char *text, size_t len);
 // Called by Fatal() after the message, before exiting (the runtime prints a host backtrace).
 void SetFatalHook(void (*hook)());
+// Called by Fatal() with the message when crash reporting is active.
+void SetCrashMessageHook(void (*hook)(const char *));
+// Bounded in-memory recent-log ring used by the crash reporter (no allocation in CopyRingTail).
+void EnableRing(bool enabled);
+void ResetRing();
+size_t CopyRingTail(char *dst, size_t maxBytes);
 
 }  // namespace logging
 

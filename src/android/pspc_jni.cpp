@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/app_paths.h"
+#include "common/crash.h"
 #include "common/fileutil.h"
 #include "common/log.h"
 #include "frontend/game_library.h"
@@ -67,7 +68,7 @@ jobject MakeEntry(JNIEnv *env, const frontend::GameInfo &game) {
 void RunGame(std::string file, std::string memstick, std::string flash0, std::string flash1, std::string host0,
              std::string dataDir, std::string cacheDir, std::string decryptTool, std::string adhocServer,
              std::string npServer, std::string npOnlineId, std::string npToken, int volume, bool network,
-             u32 firmwareVersion, int fileFd) {
+             u32 firmwareVersion, int fileFd, bool crashReports) {
 	auto setDone = []() {
 		g_emulationRunning.store(false);
 		std::lock_guard<std::mutex> lock(g_runMutex);
@@ -102,6 +103,7 @@ void RunGame(std::string file, std::string memstick, std::string flash0, std::st
 	base.windowScale = 2;
 	base.vsync = true;
 	base.fullscreen = true;
+	base.crashReports = crashReports;
 
 	runtime::Options opts = base;
 	int rc = 0;
@@ -150,6 +152,10 @@ JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeInit(JNIEnv *env,
 	std::filesystem::create_directories(dir + "/cache/aot", ec);
 	std::filesystem::create_directories(dir + "/cache/decrypted", ec);
 	std::filesystem::create_directories(dir + "/data/screenshots", ec);
+	std::filesystem::create_directories(dir + "/state/crashes/incoming", ec);
+	std::filesystem::create_directories(dir + "/state/crashes/reports", ec);
+	crash::FinalizePending(crash::DefaultDir());
+	crash::Prune(crash::DefaultDir());
 	logging::Init(LogLevel::Info, nullptr);
 	g_initialized.store(true);
 }
@@ -242,7 +248,8 @@ JNIEXPORT jbyteArray JNICALL Java_org_gattic_pspc_NativeBridge_nativeReadIconFd(
 JNIEXPORT jint JNICALL Java_org_gattic_pspc_NativeBridge_nativeStart(
 	JNIEnv *env, jclass, jstring file, jstring memstick, jstring flash0, jstring flash1, jstring host0,
 	jstring dataDir, jstring cacheDir, jstring decryptTool, jstring adhocServer, jstring npServer,
-	jstring npOnlineId, jstring npToken, jint volume, jboolean network, jint firmwareVersion, jint fileFd) {
+	jstring npOnlineId, jstring npToken, jint volume, jboolean network, jint firmwareVersion, jint fileFd,
+	jboolean crashReports) {
 	if (!g_initialized.load()) return -2;
 	{
 		std::lock_guard<std::mutex> lock(g_runMutex);
@@ -258,7 +265,8 @@ JNIEXPORT jint JNICALL Java_org_gattic_pspc_NativeBridge_nativeStart(
 		ToString(env, adhocServer), ToString(env, npServer),   ToString(env, npOnlineId),  ToString(env, npToken),
 	};
 	std::thread(RunGame, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9],
-	            args[10], args[11], (int)volume, (bool)network, (u32)firmwareVersion, (int)fileFd)
+	            args[10], args[11], (int)volume, (bool)network, (u32)firmwareVersion, (int)fileFd,
+	            (bool)crashReports)
 		.detach();
 	return 0;
 }

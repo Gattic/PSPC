@@ -179,6 +179,7 @@ bool MayReadSurface(const SamplerState &ss, const Surface &surface) {
 	return false;
 }
 class OpenGLBackend final : public RenderBackend, private DrawData {
+	std::string glVendor_, glRenderer_, glVersion_, glDriver_;
 	SDL_Window *window_ = nullptr;
 	SDL_GLContext context_ = nullptr;
 	bool ownedWindow_ = false, ownedVideo_ = false, visible_ = false;
@@ -729,6 +730,12 @@ class OpenGLBackend final : public RenderBackend, private DrawData {
   public:
 	~OpenGLBackend() override { ReleaseWindow(); }
 	const char *Name() const override { return "opengl"; }
+	void GetInfo(std::string *vendor, std::string *renderer, std::string *version, std::string *driver) const override {
+		if (vendor) *vendor = glVendor_;
+		if (renderer) *renderer = glRenderer_;
+		if (version) *version = glVersion_;
+		if (driver) *driver = glDriver_;
+	}
 	void Init(const OpenGLOptions &o) {
 		scale_ = std::clamp(o.scale, 1, 16);
 		texFilter_ = std::clamp(o.textureFilter, 0, 2);
@@ -763,6 +770,13 @@ class OpenGLBackend final : public RenderBackend, private DrawData {
 		if (side < MAX_TEXTURE_SIDE)
 			throw std::runtime_error("OpenGL requires 16384-pixel textures");
 		glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxViewport_);
+		auto glStr = [](GLenum e) {
+			const GLubyte *s = glGetString(e);
+			return s ? std::string((const char *)s) : std::string();
+		};
+		glVendor_ = glStr(GL_VENDOR);
+		glRenderer_ = glStr(GL_RENDERER);
+		glVersion_ = glStr(GL_VERSION);
 		LOGI("opengl", "%s / %s", glGetString(GL_VENDOR), glGetString(GL_RENDERER));
 		SDL_GL_SetSwapInterval(o.vsync ? 1 : 0);
 		for (int fmt = 0; fmt < 4; ++fmt)

@@ -147,6 +147,65 @@ Cloudflare Tunnel (players then reach it through a relay PSPC starts: `python -m
 https://swss.pspc.online`); `server/deploy/swss/` sets either up and
 [docs/gamespy-server-security.md](../docs/gamespy-server-security.md) says why.
 
+# PSPC Crash collector
+
+`pspc_crash` receives crash reports uploaded by opted-in PSPC installations (see
+[docs/crash-reporting.md](../docs/crash-reporting.md) and the design record
+[docs/crash-reporting-plan.md](../docs/crash-reporting-plan.md)). It uses Python 3.9+ and the
+standard library only; report bodies are files under `--reports-dir` and metadata is in SQLite.
+
+## Running it
+
+The collector serves HTTPS only. Run it with direct TLS, or behind a TLS-terminating
+reverse proxy (which must overwrite `X-Forwarded-Proto` with `https`):
+
+```sh
+cd server
+python -m pspc_crash --db crashes.sqlite --reports-dir reports serve --listen 0.0.0.0:8424 \
+  --tls-cert cert.pem --tls-key key.pem
+```
+
+| Option | |
+|---|---|
+| `--db <file>` (before `serve`) | metadata database (default `crashes.sqlite`) |
+| `--reports-dir <dir>` (before `serve` or an admin command) | where report JSON files are stored (default `reports`) |
+| `--listen <address:port>` | default `127.0.0.1:8424`; expose a public TLS port explicitly (`0.0.0.0:8424` with direct TLS) |
+| `--tls-cert <pem> --tls-key <pem>` | serve HTTPS directly (both must be given together, minimum TLS 1.2) |
+| `--behind-proxy` | require `X-Forwarded-Proto: https` and take client addresses from `CF-Connecting-IP`/`X-Forwarded-For` |
+| `--max-report-bytes <N>` | request body limit, default 2097152 (2 MiB) |
+
+### Endpoint
+
+`POST /v1/crashes` is the only public data route; there is no public list, search or download.
+Send `Content-Type: application/json` with a schema 1 crash report (`schema`, `crash_id` matching
+`[A-Za-z0-9._-]{1,64}`, `kind`, `process`, `time_utc`, `build`, `crash` are required; the rest is
+optional). A valid upload returns `201 {"id": "<storage id>"}`. Malformed or invalid reports get
+`400`, an oversized body `413`, and more than 30 submissions per client address per hour `429`.
+`GET /v1/info` returns the server name and version. Stored files are never served over HTTP.
+
+Plain HTTP requests are refused with `403` and `{"error":"https_required"}`. There are no
+accounts: reports are untrusted data, never executed. Use HTTPS on the internet, either with
+`--tls-cert/--tls-key` or behind a TLS reverse proxy (`--listen 127.0.0.1:... --behind-proxy`).
+The production endpoint is `https://pspc.online/v1/crashes`.
+
+## Administration
+
+Point the command at the same database and reports directory; it is safe while the server runs.
+
+```sh
+python -m pspc_crash --db crashes.sqlite --reports-dir reports list          # metadata rows
+python -m pspc_crash --db crashes.sqlite --reports-dir reports show <id>     # stored report JSON
+python -m pspc_crash --db crashes.sqlite --reports-dir reports delete <id>   # record and file
+```
+
+## Storage and backups
+
+Each upload gets a server-generated storage ID and is written atomically (temp file + rename) to
+`<reports-dir>/<id>.json`; SQLite records the client crash ID, received time, schema, platform,
+app version, kind, game ID, size and SHA-256. Back up the database and reports directory together.
+Report retention is an operator policy; use `delete` when reports are no longer needed. Keep both
+private (they may contain crash details and logs) and never expose the reports directory over HTTP.
+
 ## Tests
 
 ```sh

@@ -10,6 +10,7 @@
 
 #include <cstdio>
 
+#include "common/crash.h"
 #include "common/log.h"
 #include "runtime/core/cpu.h"
 #include "runtime/core/dispatch.h"
@@ -96,11 +97,13 @@ LONG CALLBACK CrashVeh(EXCEPTION_POINTERS *ep) {
 		fprintf(stderr, "[FATAL] Host exception %08lx at %p (module offset 0x%llx)\n", code,
 		        ep->ExceptionRecord->ExceptionAddress,
 		        (unsigned long long)((uintptr_t)ep->ExceptionRecord->ExceptionAddress - (uintptr_t)mod));
+		if (crash::Enabled()) crash::CaptureException(ep);
 		Print(stderr);
 		logging::Shutdown();
 		TerminateProcess(GetCurrentProcess(), code);
 	}
 	if (code != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+	if (crash::Enabled()) crash::CaptureException(ep);
 	g_crashCount = RtlCaptureStackBackTrace(0, 62, g_crashFrames, nullptr);
 	if (g_crashFiber && IsThreadAFiber()) SwitchToFiber(g_crashFiber);
 	return EXCEPTION_CONTINUE_SEARCH;

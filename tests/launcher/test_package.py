@@ -70,7 +70,7 @@ def exercise(prefix, compiler, hidden_root):
     run([sys.executable, '-I', prefix / 'tools/pspc_install_fw.py', '--help'], work, env)
     # Import and execute all installed server packages, never a source-tree package or PYTHONPATH.
     server = "import runpy,sys; sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; runpy.run_module(sys.argv[0],run_name='__main__')"
-    for package in ('pspc_network', 'pspc_medius', 'pspc_gamespy'):
+    for package in ('pspc_network', 'pspc_medius', 'pspc_gamespy', 'pspc_crash'):
         run([sys.executable, '-I', '-B', '-c', server, prefix / 'server', package, '--help'], work, env)
     database = data / 'servers/package.sqlite'
     database.parent.mkdir(parents=True)
