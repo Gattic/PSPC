@@ -3,6 +3,21 @@ plugins {
 }
 
 def pspcDataDir = rootProject.file('../data')
+def defaultKeystorePropertiesFile = new File(System.getProperty('user.home'), '.config/pspc/upload-keystore.properties')
+def keystorePropertiesFile = project.findProperty('pspcKeystorePropertiesFile')
+        ? file(project.findProperty('pspcKeystorePropertiesFile')) : defaultKeystorePropertiesFile
+def releaseKeystoreProperties = new Properties()
+if (keystorePropertiesFile.exists() && keystorePropertiesFile.isFile()) {
+    keystorePropertiesFile.withInputStream { releaseKeystoreProperties.load(it) }
+}
+def releaseSigningConfigured = !releaseKeystoreProperties.isEmpty()
+def signingProperty = { String name ->
+    def value = releaseKeystoreProperties.getProperty(name)
+    if (value == null || value.trim().isEmpty()) {
+        throw new GradleException("Missing signing property '${name}' in ${keystorePropertiesFile}")
+    }
+    return value
+}
 def pspcCrashUrl = (project.findProperty('PSPC_CRASH_URL') ?: System.getenv('PSPC_CRASH_URL') ?: 'https://pspc.online').toString().trim()
 if (pspcCrashUrl && !pspcCrashUrl.startsWith('https://')) {
     throw new GradleException('PSPC_CRASH_URL must use https://')
@@ -65,11 +80,23 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            release {
+                storeFile file(signingProperty('storeFile'))
+                storePassword signingProperty('storePassword')
+                keyAlias signingProperty('keyAlias')
+                keyPassword signingProperty('keyPassword')
+            }
+        }
+    }
+
     buildTypes {
         debug {
             debuggable true
         }
         release {
+            if (releaseSigningConfigured) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

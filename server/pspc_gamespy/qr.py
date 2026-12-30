@@ -433,13 +433,14 @@ class MasterServer(asyncio.DatagramProtocol):
             log.debug('qr: challenge answer from %s:%d, which has not sent a heartbeat', addr[0], addr[1])
             return
         answer, _ = read_nts(payload, 0)
-        self.send(QR_MAGIC + bytes([CLIENT_REGISTERED]) + instance, addr)
         if not host.validated:
             log.info('qr: %s hosts %s on %s:%d, UDP ports players use: %s (map %s, %s/%s players)', host.gamename,
                      access.safe(host.name()), addr[0], addr[1], ', '.join(map(str, host.udp_ports())),
                      access.safe(host.keys.get('mapname', '?')),
                      access.safe(host.keys.get('numplayers', len(host.players))), access.safe(host.keys.get('maxplayers', '?')))
             log.debug('qr: challenge %s answered %s', host.challenge, answer)
+        self.send(QR_MAGIC + bytes([CLIENT_REGISTERED]) + instance, addr)
+        if not host.validated:
             self.registry.listed_now(host)
 
     # ---- messages to hosts

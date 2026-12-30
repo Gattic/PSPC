@@ -9,7 +9,7 @@ set(PSPC_RUNTIME_DATA
 	data/nids_by_library.json data/nids.csv data/psplibdoc.xml
 	data/pspc.png) # Existing 256px PNG extracted unchanged from src/frontend/pspc.ico.
 install(FILES ${PSPC_RUNTIME_DATA} DESTINATION data COMPONENT Runtime)
-install(DIRECTORY server/pspc_network server/pspc_medius server/pspc_gamespy
+install(DIRECTORY server/pspc_network server/pspc_medius server/pspc_gamespy server/pspc_crash
 	DESTINATION server COMPONENT Runtime FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 install(FILES server/README.md DESTINATION server COMPONENT Runtime)
 install(FILES tools/pspc_install_fw.py tools/pspc_desktop.py DESTINATION tools COMPONENT Runtime)
@@ -30,7 +30,7 @@ install(FILES CMakeLists.txt build.sh LICENSE THIRD_PARTY.md README.md PLAN.md D
 install(FILES .github/workflows/linux-package.yml DESTINATION source/.github/workflows COMPONENT Sources)
 install(FILES ${PSPC_RUNTIME_DATA} DESTINATION source/data COMPONENT Sources)
 install(DIRECTORY docs/ DESTINATION source/docs COMPONENT Sources FILES_MATCHING PATTERN "*.md")
-install(DIRECTORY server/pspc_network server/pspc_medius server/pspc_gamespy
+install(DIRECTORY server/pspc_network server/pspc_medius server/pspc_gamespy server/pspc_crash
 	DESTINATION source/server COMPONENT Sources FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 install(FILES server/README.md DESTINATION source/server COMPONENT Sources)
 

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Android HTTP/1.1 transport for HttpExchange. Plain http:// uses the bionic socket stack;
-// https:// reports HttpFailure::Secure until a TLS backend is supplied. DNS, timeouts,
-// cancellation, chunked decoding and redirects follow the desktop transports.
+// https:// uses the platform TLS stack through the Java HttpBridge (system trust store, streaming
+// response bodies). DNS, timeouts, cancellation, chunked decoding and redirects follow the
+// desktop transports.
 #include "net/http_client.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -18,10 +20,12 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "common/host.h"
+#include "net/http_android_bridge.h"
 
 namespace hostnet {
 namespace {
@@ -193,23 +197,155 @@ std::string AbsoluteLocation(const Url &base, const std::string &location) {
 	return origin + (slash == std::string::npos ? "/" : base.path.substr(0, slash + 1)) + location;
 }
 
+// Java HttpBridge binding. The class and method IDs stay valid for the process lifetime; only
+// one Android app process runs this library, and NativeBridge.nativeInit binds it on startup.
+JavaVM *g_javaVm = nullptr;
+jclass g_httpBridgeClass = nullptr;
+jmethodID g_httpBridgeOpen = nullptr;
+jmethodID g_responseStatus = nullptr;
+jmethodID g_responseStatusLine = nullptr;
+jmethodID g_responseRawHeaders = nullptr;
+jmethodID g_responseFinalUrl = nullptr;
+jmethodID g_responseContentLength = nullptr;
+jmethodID g_responseBodyFd = nullptr;
+jmethodID g_responseError = nullptr;
+jmethodID g_responseErrorMessage = nullptr;
+jmethodID g_responseBodyError = nullptr;
+jmethodID g_responseClose = nullptr;
+std::mutex g_javaBindMu;
+
+bool JavaAvailable() { return g_javaVm && g_httpBridgeClass && g_httpBridgeOpen && g_responseBodyFd; }
+
+bool AttachJava(JNIEnv **env, bool *attached) {
+	*env = nullptr;
+	*attached = false;
+	if (!g_javaVm) return false;
+	if (g_javaVm->GetEnv(reinterpret_cast<void **>(env), JNI_VERSION_1_6) == JNI_OK) return true;
+	if (g_javaVm->AttachCurrentThread(env, nullptr) != JNI_OK) return false;
+	*attached = true;
+	return true;
+}
+
+void DetachJava(bool attached) {
+	if (attached && g_javaVm) g_javaVm->DetachCurrentThread();
+}
+
+std::string JStringToStd(JNIEnv *env, jstring value) {
+	if (!value) return {};
+	const char *chars = env->GetStringUTFChars(value, nullptr);
+	if (!chars) return {};
+	std::string out(chars);
+	env->ReleaseStringUTFChars(value, chars);
+	return out;
+}
+
 }  // namespace
+
+void BindAndroidHttpJava(JNIEnv *env) {
+	if (!env) return;
+	std::lock_guard<std::mutex> lock(g_javaBindMu);
+	if (g_httpBridgeClass) {
+		env->DeleteGlobalRef(g_httpBridgeClass);
+		g_httpBridgeClass = nullptr;
+	}
+	g_httpBridgeOpen = nullptr;
+	g_responseStatus = g_responseStatusLine = g_responseRawHeaders = g_responseFinalUrl = nullptr;
+	g_responseContentLength = g_responseBodyFd = g_responseError = g_responseErrorMessage = nullptr;
+	g_responseBodyError = g_responseClose = nullptr;
+	if (env->GetJavaVM(&g_javaVm) != JNI_OK || !g_javaVm) return;
+	jclass bridge = env->FindClass("org/gattic/pspc/HttpBridge");
+	if (!bridge) return;
+	g_httpBridgeClass = static_cast<jclass>(env->NewGlobalRef(bridge));
+	env->DeleteLocalRef(bridge);
+	if (!g_httpBridgeClass) return;
+	jclass response = env->FindClass("org/gattic/pspc/HttpBridge$Response");
+	if (!response) return;
+	g_httpBridgeOpen = env->GetStaticMethodID(
+		g_httpBridgeClass, "open",
+		"(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[BIILjava/lang/String;)Lorg/gattic/pspc/HttpBridge$Response;");
+	g_responseStatus = env->GetMethodID(response, "getStatus", "()I");
+	g_responseStatusLine = env->GetMethodID(response, "getStatusLine", "()Ljava/lang/String;");
+	g_responseRawHeaders = env->GetMethodID(response, "getRawHeaders", "()Ljava/lang/String;");
+	g_responseFinalUrl = env->GetMethodID(response, "getFinalUrl", "()Ljava/lang/String;");
+	g_responseContentLength = env->GetMethodID(response, "getContentLength", "()J");
+	g_responseBodyFd = env->GetMethodID(response, "getBodyFd", "()I");
+	g_responseError = env->GetMethodID(response, "getError", "()I");
+	g_responseErrorMessage = env->GetMethodID(response, "getErrorMessage", "()Ljava/lang/String;");
+	g_responseBodyError = env->GetMethodID(response, "getBodyError", "()I");
+	g_responseClose = env->GetMethodID(response, "close", "()V");
+	env->DeleteLocalRef(response);
+	if (env->ExceptionCheck()) env->ExceptionClear();
+	if (!g_httpBridgeOpen || !g_responseStatus || !g_responseStatusLine || !g_responseRawHeaders || !g_responseFinalUrl ||
+	    !g_responseContentLength || !g_responseBodyFd || !g_responseError || !g_responseErrorMessage ||
+	    !g_responseBodyError || !g_responseClose) {
+		env->DeleteGlobalRef(g_httpBridgeClass);
+		g_httpBridgeClass = nullptr;
+	}
+}
 
 struct HttpExchange::State {
 	std::atomic<bool> cancelled{false};
 	int fd = -1;
 	bool sent = false, eof = false, chunked = false, haveContentLength = false, rawEof = false;
+	bool javaBackend = false;
+	int javaFd = -1;
+	std::mutex javaMu;
+	jobject javaResponse = nullptr;
 	u64 contentRemaining = 0;
 	u32 recvTimeoutMs = 30000;
 	std::string raw, decoded;
 	enum class Chunk { Size, Data, DataCrlf, Trailers, Done } chunk = Chunk::Size;
 	u64 chunkRemaining = 0;
 
-	~State() { CloseFd(fd); }
+	~State() { CloseJava(); CloseFd(fd); }
+	void CancelJavaResponse() {
+		if (!javaResponse) return;
+		JNIEnv *env = nullptr;
+		bool attached = false;
+		if (!AttachJava(&env, &attached)) return;
+		env->CallVoidMethod(javaResponse, g_responseClose);
+		if (env->ExceptionCheck()) env->ExceptionClear();
+		DetachJava(attached);
+	}
+	void CloseJava() {
+		std::lock_guard<std::mutex> lock(javaMu);
+		if (javaResponse) {
+			JNIEnv *env = nullptr;
+			bool attached = false;
+			if (AttachJava(&env, &attached)) {
+				env->CallVoidMethod(javaResponse, g_responseClose);
+				if (env->ExceptionCheck()) env->ExceptionClear();
+				env->DeleteGlobalRef(javaResponse);
+				DetachJava(attached);
+			}
+			javaResponse = nullptr;
+		}
+		CloseFd(javaFd);
+		javaBackend = false;
+	}
+	int JavaBodyError() {
+		JNIEnv *env = nullptr;
+		bool attached = false;
+		if (!AttachJava(&env, &attached)) return kErrConnection;
+		jint err = 0;
+		{
+			std::lock_guard<std::mutex> lock(javaMu);
+			if (javaResponse) {
+				err = env->CallIntMethod(javaResponse, g_responseBodyError);
+				if (env->ExceptionCheck()) env->ExceptionClear();
+			}
+		}
+		DetachJava(attached);
+		return err ? (int)err : kErrNone;
+	}
 	void Cancel() {
 		cancelled.store(true);
 		if (fd >= 0) shutdown(fd, SHUT_RDWR);
+		std::lock_guard<std::mutex> lock(javaMu);
+		CancelJavaResponse();
 	}
+	u32 OpenJava(HttpExchange &owner, const HttpRequestSpec &spec, const std::string &url, const std::string &method,
+	             const std::vector<u8> &body, bool *follow, std::string *location);
 	bool ParseHeaders(const std::string &head, const std::string &method, int *statusOut, std::string *statusLine,
 	                  bool *follow, std::string *location, u32 *error) {
 		const size_t lineEnd = head.find("\r\n");
@@ -357,6 +493,116 @@ struct HttpExchange::State {
 	}
 };
 
+u32 HttpExchange::State::OpenJava(HttpExchange &owner, const HttpRequestSpec &spec, const std::string &url,
+                                   const std::string &method, const std::vector<u8> &body, bool *follow,
+                                   std::string *location) {
+	if (!JavaAvailable()) return kErrSecure;
+	CloseJava();
+	JNIEnv *env = nullptr;
+	bool attached = false;
+	if (!AttachJava(&env, &attached)) return kErrSecure;
+	auto fail = [&](u32 error) {
+		if (env->ExceptionCheck()) env->ExceptionClear();
+		DetachJava(attached);
+		return error;
+	};
+	std::vector<std::string> headerNames, headerValues;
+	if (!spec.userAgent.empty()) {
+		headerNames.push_back("User-Agent");
+		headerValues.push_back(spec.userAgent);
+	}
+	for (const auto &[name, value] : spec.headers) {
+		headerNames.push_back(name);
+		headerValues.push_back(value);
+	}
+	jclass stringClass = env->FindClass("java/lang/String");
+	if (!stringClass) return fail(kErrOther);
+	jobjectArray jnames = env->NewObjectArray((jsize)headerNames.size(), stringClass, nullptr);
+	jobjectArray jvalues = env->NewObjectArray((jsize)headerValues.size(), stringClass, nullptr);
+	env->DeleteLocalRef(stringClass);
+	if (!jnames || !jvalues) return fail(kErrOther);
+	for (size_t i = 0; i < headerNames.size(); ++i) {
+		jstring n = env->NewStringUTF(headerNames[i].c_str());
+		jstring v = env->NewStringUTF(headerValues[i].c_str());
+		env->SetObjectArrayElement(jnames, (jsize)i, n);
+		env->SetObjectArrayElement(jvalues, (jsize)i, v);
+		env->DeleteLocalRef(n);
+		env->DeleteLocalRef(v);
+	}
+	jstring jmethod = env->NewStringUTF(method.c_str());
+	jstring jurl = env->NewStringUTF(url.c_str());
+	jbyteArray jbody = nullptr;
+	if (!body.empty()) {
+		jbody = env->NewByteArray((jsize)body.size());
+		if (jbody) env->SetByteArrayRegion(jbody, 0, (jsize)body.size(), reinterpret_cast<const jbyte *>(body.data()));
+	}
+	jstring jconnect = spec.connectAddress.empty() ? nullptr : env->NewStringUTF(spec.connectAddress.c_str());
+	const int connectTimeout = std::max(spec.resolveTimeoutMs ? (int)spec.resolveTimeoutMs : 60000,
+	                                   spec.connectTimeoutMs ? (int)spec.connectTimeoutMs : 60000);
+	jobject response = env->CallStaticObjectMethod(g_httpBridgeClass, g_httpBridgeOpen, jmethod, jurl, jnames, jvalues,
+	                                               jbody, (jint)connectTimeout, (jint)recvTimeoutMs, jconnect);
+	env->DeleteLocalRef(jmethod);
+	env->DeleteLocalRef(jurl);
+	env->DeleteLocalRef(jnames);
+	env->DeleteLocalRef(jvalues);
+	if (jbody) env->DeleteLocalRef(jbody);
+	if (jconnect) env->DeleteLocalRef(jconnect);
+	if (env->ExceptionCheck() || !response) return fail(kErrOther);
+	jint error = env->CallIntMethod(response, g_responseError);
+	if (env->ExceptionCheck()) {
+		env->DeleteLocalRef(response);
+		return fail(kErrOther);
+	}
+	if (error != 0) {
+		env->DeleteLocalRef(response);
+		return fail((u32)error);
+	}
+	int parsedStatus = env->CallIntMethod(response, g_responseStatus);
+	std::string parsedStatusLine = JStringToStd(env, (jstring)env->CallObjectMethod(response, g_responseStatusLine));
+	std::string responseHeaders = JStringToStd(env, (jstring)env->CallObjectMethod(response, g_responseRawHeaders));
+	std::string responseUrl = JStringToStd(env, (jstring)env->CallObjectMethod(response, g_responseFinalUrl));
+	jint responseFd = env->CallIntMethod(response, g_responseBodyFd);
+	if (env->ExceptionCheck()) {
+		env->DeleteLocalRef(response);
+		return fail(kErrOther);
+	}
+	jobject global = env->NewGlobalRef(response);
+	env->DeleteLocalRef(response);
+	if (!global) return fail(kErrOther);
+	{
+		std::lock_guard<std::mutex> lock(javaMu);
+		javaResponse = global;
+		javaFd = responseFd;
+		javaBackend = true;
+	}
+	DetachJava(attached);
+	if (cancelled.load()) {
+		CloseJava();
+		return kErrCancelled;
+	}
+	raw.clear();
+	decoded.clear();
+	eof = false;
+	chunked = false;
+	haveContentLength = false;
+	contentRemaining = 0;
+	owner.status = parsedStatus;
+	owner.statusLine = parsedStatusLine;
+	owner.rawHeaders = responseHeaders;
+	owner.finalUrl = responseUrl.empty() ? url : responseUrl;
+	size_t blank = responseHeaders.find("\r\n\r\n");
+	const std::string head = responseHeaders.substr(0, blank == std::string::npos ? responseHeaders.size() : blank);
+	u32 parseError = kErrNone;
+	if (!ParseHeaders(head, method, &owner.status, &owner.statusLine, follow, location, &parseError)) {
+		CloseJava();
+		return parseError;
+	}
+	chunked = false;
+	owner.haveContentLength = haveContentLength;
+	owner.contentLength = contentRemaining;
+	return kErrNone;
+}
+
 HttpExchange::HttpExchange() : state_(std::make_unique<State>()) {}
 HttpExchange::~HttpExchange() = default;
 void HttpExchange::Cancel() { state_->Cancel(); }
@@ -364,6 +610,7 @@ void HttpExchange::Cancel() { state_->Cancel(); }
 u32 HttpExchange::Send(const HttpRequestSpec &spec) {
 	auto &s = *state_;
 	s.cancelled.store(false);
+	s.CloseJava();
 	CloseFd(s.fd);
 	s.sent = s.eof = s.chunked = s.haveContentLength = s.rawEof = false;
 	s.contentRemaining = 0;
@@ -386,7 +633,23 @@ u32 HttpExchange::Send(const HttpRequestSpec &spec) {
 	for (int redirects = 0; redirects <= 5; ++redirects) {
 		Url parsed;
 		if (!ParseUrl(url, &parsed)) return kErrInvalidUrl;
-		if (parsed.scheme != "http") return kErrSecure;
+		if (parsed.scheme == "https") {
+			s.CloseJava();
+			bool follow = false;
+			std::string location;
+			const u32 error = s.OpenJava(*this, spec, url, method, body, &follow, &location);
+			if (error) return error;
+			if (follow && spec.followRedirects) {
+				const std::string next = AbsoluteLocation(parsed, location);
+				if (status == 303) { method = "GET"; body.clear(); }
+				url = next;
+				continue;
+			}
+			s.sent = true;
+			return 0;
+		}
+		if (parsed.scheme != "http") return kErrUnknownScheme;
+		s.CloseJava();
 		finalUrl = url;
 		std::string connectHost = parsed.host;
 		std::string connectPort = parsed.port;
@@ -449,6 +712,53 @@ u32 HttpExchange::Read(u8 *buf, u32 size, u32 *got) {
 	if (!s.sent) return kErrBadResponse;
 	if (size == 0) return 0;
 	const u64 deadline = hostsys::MonotonicUs() + (u64)s.recvTimeoutMs * 1000;
+	if (s.javaBackend) {
+		for (;;) {
+			if (s.cancelled.load()) return kErrCancelled;
+			if (s.eof) return 0;
+			int bodyFd = -1;
+			{
+				std::lock_guard<std::mutex> lock(s.javaMu);
+				bodyFd = s.javaFd;
+			}
+			if (bodyFd < 0) return kErrBadResponse;
+			const u64 now = hostsys::MonotonicUs();
+			if (now >= deadline) return kErrTimeout;
+			const int left = (int)std::min<u64>((deadline - now + 999) / 1000, 100);
+			pollfd p{bodyFd, POLLIN, 0};
+			const int r = poll(&p, 1, left);
+			if (r == 0) continue;
+			if (r < 0) {
+				if (errno == EINTR) continue;
+				return kErrConnection;
+			}
+			if (p.revents & (POLLERR | POLLNVAL)) {
+				return s.cancelled.load() ? kErrCancelled : kErrConnection;
+			}
+			const ssize_t n = read(bodyFd, buf, size);
+			if (n > 0) {
+				*got = (u32)n;
+				if (s.haveContentLength) {
+					if ((u64)n >= s.contentRemaining) {
+						s.contentRemaining = 0;
+						s.eof = true;
+					} else {
+						s.contentRemaining -= (u64)n;
+					}
+				}
+				return 0;
+			}
+			if (n == 0) {
+				const int bodyError = s.JavaBodyError();
+				if (bodyError) return (u32)bodyError;
+				if (s.haveContentLength && s.contentRemaining != 0) return kErrBadResponse;
+				s.eof = true;
+				return 0;
+			}
+			if (errno == EINTR) continue;
+			return s.cancelled.load() ? kErrCancelled : kErrConnection;
+		}
+	}
 	for (;;) {
 		if (!s.decoded.empty()) {
 			const size_t take = std::min<size_t>(size, s.decoded.size());
@@ -479,7 +789,7 @@ const char *HttpExchange::ErrorName(u32 err) {
 	case kErrBadResponse: return "Bad HTTP response";
 	case kErrInvalidUrl: return "Invalid URL";
 	case kErrUnknownScheme: return "Unsupported protocol";
-	case kErrSecure: return "HTTPS is not available on Android yet";
+	case kErrSecure: return "Secure connection failed";
 	default: return "HTTP error";
 	}
 }

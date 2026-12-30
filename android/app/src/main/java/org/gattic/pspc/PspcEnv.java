@@ -19,6 +19,7 @@ final class PspcEnv {
     static final String KEY_FIRMWARE = "firmware";
     static final String KEY_NP_SERVER = "np_server";
     static final String KEY_NP_ID = "np_online_id";
+    static final String KEY_NP_TOKEN = "np_token";
     static final String KEY_FOLDER_URI = "folder_uri";
     static final String KEY_CRASH_REPORTS = "crash_reports";
     static final String KEY_CRASH_ASKED = "crash_reports_asked";
@@ -121,52 +122,99 @@ final class PspcEnv {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    private static Object raw(Context c, String key) {
+        return prefs(c).getAll().get(key);
+    }
+
+    static int getInt(Context c, String key, int fallback) {
+        Object v = raw(c, key);
+        if (v instanceof Number) return ((Number) v).intValue();
+        if (v instanceof String) {
+            try {
+                return Integer.parseInt(((String) v).trim());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    static boolean getBoolean(Context c, String key, boolean fallback) {
+        Object v = raw(c, key);
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if (s.equalsIgnoreCase("true")) return true;
+            if (s.equalsIgnoreCase("false")) return false;
+        }
+        return fallback;
+    }
+
+    static String getString(Context c, String key, String fallback) {
+        Object v = raw(c, key);
+        return v instanceof String ? (String) v : fallback;
+    }
+
     static int volume(Context c) {
-        return Math.max(0, Math.min(100, prefs(c).getInt(KEY_VOLUME, 100)));
+        return Math.max(0, Math.min(100, getInt(c, KEY_VOLUME, 100)));
     }
 
     static boolean touchControls(Context c) {
-        return prefs(c).getBoolean(KEY_TOUCH, true);
+        return getBoolean(c, KEY_TOUCH, true);
     }
 
     static boolean network(Context c) {
-        return prefs(c).getBoolean(KEY_NETWORK, true);
+        return getBoolean(c, KEY_NETWORK, true);
     }
 
     static String adhocServer(Context c) {
-        String v = prefs(c).getString(KEY_ADHOC, "localhost");
+        String v = getString(c, KEY_ADHOC, "localhost");
         return v == null || v.trim().isEmpty() ? "localhost" : v.trim();
     }
 
     static int firmwareVersion(Context c) {
-        return parseFirmware(prefs(c).getString(KEY_FIRMWARE, "6.60"), 0x06060010);
+        return parseFirmware(getString(c, KEY_FIRMWARE, "6.60"), 0x06060010);
     }
 
     static String npServer(Context c) {
-        String v = prefs(c).getString(KEY_NP_SERVER, "");
+        String v = getString(c, KEY_NP_SERVER, "");
         return v == null ? "" : v.trim();
     }
 
     static String npOnlineId(Context c) {
-        String v = prefs(c).getString(KEY_NP_ID, "");
+        String v = getString(c, KEY_NP_ID, "");
         return v == null ? "" : v.trim();
     }
 
+    static String npToken(Context c) {
+        String v = getString(c, KEY_NP_TOKEN, "");
+        return v == null ? "" : v;
+    }
+
+    static String normalizeNpServer(String server) {
+        String s = server == null ? "" : server.trim();
+        while (s.endsWith("/") || s.endsWith(" ")) s = s.substring(0, s.length() - 1);
+        while (s.startsWith(" ")) s = s.substring(1);
+        if (s.isEmpty()) return "";
+        if (!s.startsWith("http://") && !s.startsWith("https://")) s = "https://" + s;
+        return s;
+    }
+
     static String folderUri(Context c) {
-        String v = prefs(c).getString(KEY_FOLDER_URI, "");
+        String v = getString(c, KEY_FOLDER_URI, "");
         return v == null ? "" : v;
     }
 
     static boolean crashReports(Context c) {
-        return prefs(c).getBoolean(KEY_CRASH_REPORTS, false);
+        return getBoolean(c, KEY_CRASH_REPORTS, false);
     }
 
     static boolean crashAsked(Context c) {
-        return prefs(c).getBoolean(KEY_CRASH_ASKED, false);
+        return getBoolean(c, KEY_CRASH_ASKED, false);
     }
 
     static String crashEndpoint(Context c) {
-        String v = prefs(c).getString(KEY_CRASH_SERVER, "");
+        String v = getString(c, KEY_CRASH_SERVER, "");
         if (v != null) {
             v = v.trim();
             if (v.startsWith("https://") && v.length() > 8) return v;

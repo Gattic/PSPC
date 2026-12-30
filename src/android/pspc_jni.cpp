@@ -20,6 +20,8 @@
 #include "common/log.h"
 #include "frontend/game_library.h"
 #include "fs/block_device.h"
+#include "net/http_android_bridge.h"
+#include "net/np_client.h"
 #include "runtime/host/android_host.h"
 #include "runtime/host/host.h"
 #include "runtime/runtime.h"
@@ -156,6 +158,7 @@ JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeInit(JNIEnv *env,
 	std::filesystem::create_directories(dir + "/state/crashes/reports", ec);
 	crash::FinalizePending(crash::DefaultDir());
 	crash::Prune(crash::DefaultDir());
+	hostnet::BindAndroidHttpJava(env);
 	logging::Init(LogLevel::Info, nullptr);
 	g_initialized.store(true);
 }
@@ -243,6 +246,61 @@ JNIEXPORT jbyteArray JNICALL Java_org_gattic_pspc_NativeBridge_nativeReadIconFd(
 	jbyteArray result = env->NewByteArray((jsize)icon.size());
 	if (result && !icon.empty()) env->SetByteArrayRegion(result, 0, (jsize)icon.size(), (const jbyte *)icon.data());
 	return result;
+}
+
+jobjectArray NpResultArray(JNIEnv *env, const np::Result &result, const std::string &server, const std::string &onlineId,
+                           const std::string &token) {
+	jclass stringClass = env->FindClass("java/lang/String");
+	if (!stringClass) return nullptr;
+	jobjectArray out = env->NewObjectArray(5, stringClass, nullptr);
+	env->DeleteLocalRef(stringClass);
+	if (!out) return nullptr;
+	const std::string fields[5] = {result.ok ? "1" : "0", result.message, server, onlineId, token};
+	for (int i = 0; i < 5; ++i) {
+		jstring value = NewString(env, fields[i]);
+		env->SetObjectArrayElement(out, i, value);
+		env->DeleteLocalRef(value);
+	}
+	return out;
+}
+
+JNIEXPORT jobjectArray JNICALL Java_org_gattic_pspc_NativeBridge_nativeNpAccount(
+	JNIEnv *env, jclass, jstring server, jstring onlineId, jstring password, jboolean create) {
+	const std::string serverText = ToString(env, server);
+	const std::string id = ToString(env, onlineId);
+	const std::string pass = ToString(env, password);
+	try {
+		np::NetworkClient client(serverText);
+		client.timeoutMs = 8000;
+		np::Profile profile;
+		std::string token;
+		np::Result result;
+		std::string name;
+		bool registration = true;
+		result = client.Info(&name, &registration);
+		if (result && create && !registration) {
+			result.ok = false;
+			result.message = name + " doesn't accept new accounts.";
+		}
+		if (result) result = create ? client.Register(id, pass, "us", &profile, &token)
+		                            : client.SignIn(id, pass, &profile, &token);
+		return NpResultArray(env, result, client.Server(), result ? profile.onlineId : "", token);
+	} catch (const std::exception &e) {
+		LOGE("ANDROID", "NpAccount failed: %s", e.what());
+		np::Result result;
+		result.message = e.what();
+		return NpResultArray(env, result, serverText, "", "");
+	}
+}
+
+JNIEXPORT void JNICALL Java_org_gattic_pspc_NativeBridge_nativeNpSignOut(JNIEnv *env, jclass, jstring server, jstring token) {
+	try {
+		np::NetworkClient client(ToString(env, server), ToString(env, token));
+		client.timeoutMs = 5000;
+		client.SignOut();
+	} catch (const std::exception &e) {
+		LOGE("ANDROID", "NpSignOut failed: %s", e.what());
+	}
 }
 
 JNIEXPORT jint JNICALL Java_org_gattic_pspc_NativeBridge_nativeStart(
