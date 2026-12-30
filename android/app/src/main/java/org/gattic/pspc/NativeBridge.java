@@ -32,6 +32,11 @@ public final class NativeBridge {
 
     public static native byte[] nativeReadIconFd(int fd, String displayName);
 
+    /** Returns {ok, message, normalized server, online ID, token}. */
+    public static native String[] nativeNpAccount(String server, String onlineId, String password, boolean create);
+
+    public static native void nativeNpSignOut(String server, String token);
+
     public static native int nativeStart(
             String file, String memstick, String flash0, String flash1, String host0,
             String dataDir, String cacheDir, String decryptTool, String adhocServer,

@@ -178,7 +178,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         String adhoc = PspcEnv.adhocServer(this);
         String npServer = PspcEnv.npServer(this);
         String npId = PspcEnv.npOnlineId(this);
-        String npToken = PspcEnv.prefs(this).getString("np_token", "");
+        String npToken = PspcEnv.npToken(this);
         int rc = NativeBridge.nativeStart(filePath, memstick, flash0, flash1, host0, dataDir, cacheDir,
                 decryptTool, adhoc, npServer, npId, npToken, volume, network, firmware, fileFd,
                 PspcEnv.crashReports(this));

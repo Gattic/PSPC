@@ -24,10 +24,14 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 ```
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
-`./android/gradlew -p android :app:assembleRelease` builds the release variant; release signing
-is left to the caller, as for any Android project. Native code is compiled with `-O2` in every
-variant: Android's default Debug CMake configuration is unoptimized, which makes the interpreter
-and software rasterizer several times slower on an emulator; debug symbols are still produced.
+`./android/gradlew -p android :app:assembleRelease` builds the release APK. Release signing is
+loaded from the local file `~/.config/pspc/upload-keystore.properties` (or the path passed with
+`-PpspcKeystorePropertiesFile=/path/to/upload-keystore.properties`). The properties file contains
+`storeFile`, `storePassword`, `keyAlias` and `keyPassword`; keep it and the keystore outside this
+public repository. If the properties file is absent, Gradle produces the unsigned release APK.
+Native code is compiled with `-O2` in every variant: Android's default Debug CMake configuration
+is unoptimized, which makes the interpreter and software rasterizer several times slower on an
+emulator; debug symbols are still produced.
 
 The Gradle build invokes the root CMake project with the NDK toolchain for both ABIs. It builds:
 
@@ -60,8 +64,12 @@ into the app-private data directory on first start.
   in a private `:emulator` process that is retired after a game stops, so every launch starts
   with fresh runtime/HLE state while the library process stays alive.
 - **Settings.** Volume, touch-control visibility, networking, ad hoc server, reported firmware
-  version, optional PSPC Network server/ID fields, and the opt-in "Send crash reports"
-  checkbox are stored in app preferences. Turning crash reports off clears queued reports.
+  version, PSPC Network server/online ID and the opt-in "Send crash reports" checkbox are stored
+  in app preferences. The PSPC Network section also has online ID/password fields and **Sign in**,
+  **Register** and **Sign out** actions; the password is only used for the request and is not
+  saved, while a successful sign-in stores the normalized server, online ID and session token.
+  Changing the server or online ID clears the stored token. Turning crash reports off clears
+  queued reports.
 - **Crash reporting.** Off by default. The library asks once with Enable / No thanks;
   `MainActivity` passes the saved boolean into `NativeBridge.nativeStart(...)`, and
   `PspcApplication` installs a Java uncaught-exception handler that writes a schema 1 report
@@ -93,10 +101,11 @@ into the app-private data directory on first start.
 - **Audio:** AAudio output with a lock-free stereo ring buffer fed by the runtime mixer.
 - **Media:** `AMediaCodec` for MP3/AAC audio and H.264 video; `AImageDecoder` for JPEG and image
   decoding; `stb_truetype` with system fonts as the PPGE fallback.
-- **Networking:** plain HTTP over POSIX sockets with redirects, chunked decoding, timeouts and
-  cancellation. HTTPS is not implemented in the runtime's Android transport yet and reports a
-  clear error; the opt-in `CrashUploader` separately uses Java's `HttpsURLConnection` for
-  crash report uploads.
+- **Networking:** plain `http://` uses POSIX sockets with redirects, chunked decoding, timeouts
+  and cancellation. `https://` is routed through `HttpBridge` using Android's
+  `HttpsURLConnection` and system trust store (with the same redirects, timeouts and
+  cancellation); response bodies stream through a pipe so large responses are not buffered in
+  memory. `CrashUploader` continues to upload crash reports independently through Java HTTPS.
 - **Threads:** bionic has no `ucontext`, so guest thread scheduling uses a small AArch64/x86_64
   context-switch routine in `src/android/fiber_switch_*.S`, carrying the floating-point
   environment through `fenv_t`. Guest floating-point control maps between x86 MXCSR and
@@ -106,10 +115,10 @@ into the app-private data directory on first start.
 
 - Games run in the interpreter (`aot = false`); native AOT compilation needs a host compiler and
   is not available inside the app.
-- HTTPS and the online PSPC Network sign-in UI are not implemented for runtime networking.
-  The settings fields expose the existing server/ID configuration, and the runtime's
-  plain-HTTP transport is used where supported. Crash-report uploads use Java HTTPS and are
-  unaffected.
+- PSPC Network sign-in covers server/online ID/password authentication, registration and sign-out.
+  Account/friend management screens and a local PSPC Network server manager remain desktop
+  launcher features. HTTPS runtime requests use the Android system trust store; custom CA
+  configuration is not exposed in the app.
 - The XMB and firmware installation UI are not provided. Firmware-specific resources such as
   Sony PGF fonts are not bundled; games and homebrew that rely on the built-in HLE and fallback
   fonts run without them.
@@ -181,3 +190,31 @@ tests discover the Ninja and CMake used to configure the build from `CMakeCache.
 pass with a minimal `PATH`. The default (non-`--gles`) output of `tools/gl_shaders.py` is
 byte-identical to the previous `opengl_shaders.h`, and both Android debug and release APKs built
 successfully after the GLES backend was added.
+
+### Android HTTPS and PSPC Network verification
+
+Debug and signed release APKs built for both ABIs (`assembleDebug`, `assembleRelease`, including
+release vital lint); the release APK was signed from local credentials stored outside the
+repository under `~/.config/pspc/` and verified with `apksigner`. Verified on the API 35 x86_64
+AVD with the signed release APK and with the debug APK:
+
+- cold start, the first-run crash-report prompt, library screen and Settings dialog; a stale
+  string-typed `volume` preference (`80`) was read as 80% instead of throwing a
+  `ClassCastException`;
+- HTTPS runtime transport: signing in to `https://pspc.online` sent `GET /v1/info` followed by
+  `POST /v1/sessions` through `HttpBridge` and displayed the server's `404` response for
+  `/v1/sessions`. That host is the crash collector, not a PSPC Network account server, so this
+  verified TLS connection, request/response handling and error propagation rather than a
+  successful HTTPS account login;
+- local HTTP PSPC Network against `http://10.0.2.2:8423`: `GET /v1/info` returned 200 and
+  registration (`POST /v1/accounts`) returned 201; Settings showed the signed-in account on that
+  server, cleared the password field and saved the session token. Sign out sent
+  `DELETE /v1/sessions/current` (204) and removed the token; signing in again sent
+  `POST /v1/sessions` (200);
+- the signed release APK completed the same register, sign-in and sign-out flow on the emulator,
+  including the password field being cleared after success;
+- the fixture-free Linux CMake build and CTest suite passed (41/41 tests with
+  `pspc_decrypt_tests` excluded because it needs external M33 fixtures), including
+  `crash_runtime`, and the PSPC server suite passed (202 tests, 2 skipped). The runtime
+  game-network path with a game title was not exercised in this pass, and no physical device or
+  Windows host was available.

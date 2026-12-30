@@ -311,10 +311,43 @@ public class MainActivity extends Activity {
         crashNote.setTextColor(Color.LTGRAY);
         root.addView(crashNote);
 
-        EditText adhoc = addField(root, "Ad hoc server (host or host:port)", prefs.getString(PspcEnv.KEY_ADHOC, "localhost"), false);
-        EditText firmware = addField(root, "Firmware version reported to games", prefs.getString(PspcEnv.KEY_FIRMWARE, "6.60"), false);
-        EditText npServer = addField(root, "PSPC Network server (http://…, optional)", prefs.getString(PspcEnv.KEY_NP_SERVER, ""), false);
-        EditText npId = addField(root, "PSPC Network online ID (optional)", prefs.getString(PspcEnv.KEY_NP_ID, ""), false);
+        EditText adhoc = addField(root, "Ad hoc server (host or host:port)", PspcEnv.getString(this, PspcEnv.KEY_ADHOC, "localhost"), false);
+        EditText firmware = addField(root, "Firmware version reported to games", PspcEnv.getString(this, PspcEnv.KEY_FIRMWARE, "6.60"), false);
+        EditText npServer = addField(root, "PSPC Network server (https://… or http://…, optional)",
+                PspcEnv.getString(this, PspcEnv.KEY_NP_SERVER, ""), false);
+        EditText npId = addField(root, "PSPC Network online ID (optional)", PspcEnv.getString(this, PspcEnv.KEY_NP_ID, ""), false);
+        EditText npPassword = addField(root, "PSPC Network password (not saved)", "", false);
+        npPassword.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        final TextView npStatus = new TextView(this);
+        npStatus.setTextSize(12);
+        npStatus.setTextColor(Color.LTGRAY);
+        npStatus.setPadding(0, dp(6), 0, 0);
+        root.addView(npStatus);
+        refreshNpStatus(npStatus, prefs);
+
+        final Button npSignIn = new Button(this);
+        npSignIn.setText("Sign in");
+        root.addView(npSignIn);
+        final Button npRegister = new Button(this);
+        npRegister.setText("Register");
+        root.addView(npRegister);
+        final Button npSignOut = new Button(this);
+        npSignOut.setText("Sign out");
+        root.addView(npSignOut);
+        npSignIn.setOnClickListener(v -> runNpAccount(false, npServer, npId, npPassword, npStatus, npSignIn, npRegister, prefs));
+        npRegister.setOnClickListener(v -> runNpAccount(true, npServer, npId, npPassword, npStatus, npSignIn, npRegister, prefs));
+        npSignOut.setOnClickListener(v -> {
+            String server = PspcEnv.npServer(this);
+            String token = PspcEnv.npToken(this);
+            prefs.edit().remove(PspcEnv.KEY_NP_TOKEN).apply();
+            npPassword.setText("");
+            refreshNpStatus(npStatus, prefs);
+            Toast.makeText(this, "Signed out", Toast.LENGTH_SHORT).show();
+            if (!server.isEmpty() && !token.isEmpty()) {
+                executor.execute(() -> NativeBridge.nativeNpSignOut(server, token));
+            }
+        });
 
         final Button forget = PspcEnv.folderUri(this).isEmpty() ? null : new Button(this);
         if (forget != null) {
@@ -346,7 +379,11 @@ public class MainActivity extends Activity {
                     return;
                 }
                 boolean crashEnabled = crash.isChecked();
-                prefs.edit()
+                String newNpServer = PspcEnv.normalizeNpServer(npServer.getText().toString());
+                String newNpId = npId.getText().toString().trim();
+                String oldNpServer = PspcEnv.normalizeNpServer(PspcEnv.getString(this, PspcEnv.KEY_NP_SERVER, ""));
+                String oldNpId = PspcEnv.getString(this, PspcEnv.KEY_NP_ID, "").trim();
+                SharedPreferences.Editor edit = prefs.edit()
                         .putInt(PspcEnv.KEY_VOLUME, volume.getProgress())
                         .putBoolean(PspcEnv.KEY_TOUCH, touch.isChecked())
                         .putBoolean(PspcEnv.KEY_NETWORK, network.isChecked())
@@ -354,9 +391,10 @@ public class MainActivity extends Activity {
                         .putBoolean(PspcEnv.KEY_CRASH_ASKED, true)
                         .putString(PspcEnv.KEY_ADHOC, adhoc.getText().toString().trim())
                         .putString(PspcEnv.KEY_FIRMWARE, fw)
-                        .putString(PspcEnv.KEY_NP_SERVER, npServer.getText().toString().trim())
-                        .putString(PspcEnv.KEY_NP_ID, npId.getText().toString().trim())
-                        .apply();
+                        .putString(PspcEnv.KEY_NP_SERVER, newNpServer)
+                        .putString(PspcEnv.KEY_NP_ID, newNpId);
+                if (!newNpServer.equals(oldNpServer) || !newNpId.equals(oldNpId)) edit.remove(PspcEnv.KEY_NP_TOKEN);
+                edit.apply();
                 if (crashEnabled) CrashUploader.uploadAsync(this, executor);
                 else CrashUploader.clearQueue(this);
                 dialog.dismiss();
@@ -371,6 +409,59 @@ public class MainActivity extends Activity {
                 refresh();
             });
         }
+    }
+
+    private void refreshNpStatus(TextView status, SharedPreferences prefs) {
+        String token = PspcEnv.npToken(this);
+        if (token.isEmpty()) {
+            String server = PspcEnv.normalizeNpServer(PspcEnv.getString(this, PspcEnv.KEY_NP_SERVER, ""));
+            status.setText(server.isEmpty() ? "PSPC Network: not configured."
+                    : "PSPC Network: not signed in.");
+        } else {
+            status.setText("PSPC Network: signed in as " + PspcEnv.npOnlineId(this) + " on " + PspcEnv.npServer(this) + ".");
+        }
+    }
+
+    private void runNpAccount(boolean create, EditText npServer, EditText npId, EditText npPassword,
+                              TextView npStatus, Button npSignIn, Button npRegister, SharedPreferences prefs) {
+        String server = PspcEnv.normalizeNpServer(npServer.getText().toString());
+        String id = npId.getText().toString().trim();
+        String password = npPassword.getText().toString();
+        if (server.isEmpty() || id.isEmpty() || password.isEmpty()) {
+            Toast.makeText(this, "Enter the server, your online ID and your password.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        npSignIn.setEnabled(false);
+        npRegister.setEnabled(false);
+        npStatus.setText(create ? "Creating account…" : "Signing in…");
+        executor.execute(() -> {
+            String[] result = NativeBridge.nativeNpAccount(server, id, password, create);
+            runOnUiThread(() -> {
+                npSignIn.setEnabled(true);
+                npRegister.setEnabled(true);
+                if (result == null || result.length < 5 || !"1".equals(result[0])) {
+                    String message = result != null && result.length > 1 && result[1] != null && !result[1].isEmpty()
+                            ? result[1] : (create ? "Could not create the account." : "Could not sign in.");
+                    npStatus.setText(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                String signedServer = result[2] == null ? server : result[2];
+                String signedId = result[3] == null ? id : result[3];
+                String token = result[4] == null ? "" : result[4];
+                prefs.edit()
+                        .putString(PspcEnv.KEY_NP_SERVER, signedServer)
+                        .putString(PspcEnv.KEY_NP_ID, signedId)
+                        .putString(PspcEnv.KEY_NP_TOKEN, token)
+                        .apply();
+                npServer.setText(signedServer);
+                npId.setText(signedId);
+                npPassword.setText("");
+                refreshNpStatus(npStatus, prefs);
+                Toast.makeText(this, create ? "Account created and signed in as " + signedId
+                        : "Signed in as " + signedId, Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private EditText addField(LinearLayout parent, String hint, String value, boolean numeric) {
