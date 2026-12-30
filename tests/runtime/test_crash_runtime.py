@@ -97,6 +97,21 @@ def main():
         incoming = work / 'state' / 'pspc' / 'crashes' / 'incoming'
         assert not any(incoming.glob('*.raw')), 'fatal report left an unfinalized raw record'
 
+        # 2b. Turning reporting off clears a queued report before any upload attempt.
+        work = base / 'optout'
+        work.mkdir()
+        env = base_env(work)
+        elf = work / 'jump.elf'
+        elf.write_bytes(programs['jump'])
+        result = run_pspc(pspc, elf, work, env, ['--set', 'crash_reports=1'])
+        assert result.returncode == 3, (result.returncode, result.stdout[-1000:])
+        assert len(reports_in(work)) == 1
+        exit_elf = work / 'exit.elf'
+        exit_elf.write_bytes(programs['exit'])
+        result = run_pspc(pspc, exit_elf, work, env, ['--set', 'crash_reports=0'])
+        assert result.returncode == 0, (result.returncode, result.stdout[-1000:])
+        assert not (work / 'state' / 'pspc' / 'crashes').exists(), 'turning reporting off did not clear the queue'
+
         # 3. Host signals write a bounded raw record and re-raise; the next start finalizes it.
         work = base / 'signal'
         work.mkdir()

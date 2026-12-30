@@ -50,6 +50,15 @@ std::vector<fs::path> ReportDirs(const fs::path &crashes) {
 	return out;
 }
 
+#ifndef _WIN32
+__attribute__((noinline)) void OverflowRecurse(volatile char *sink, int depth) {
+	volatile char buffer[4096];
+	buffer[0] = (char)depth;
+	OverflowRecurse(sink, depth + 1);
+	*sink = buffer[0];
+}
+#endif
+
 crash::Config BaseConfig(const fs::path &dir, const char *process) {
 	crash::Config cfg;
 	cfg.enabled = true;
@@ -168,6 +177,31 @@ TEST(crash_raw_finalize_redact_and_guest) {
 	CHECK(!fs::exists(dir, ec));
 }
 
+TEST(crash_restart_clears_previous_session_state) {
+	fs::path dir = CrashTempDir("restart");
+	crash::Config cfg = BaseConfig(dir, "runtime");
+	crash::Start(cfg);
+	crash::SetRendererInfo("old_renderer", "opengl", "OldVendor", "OldGPU", "1.0", "old-driver");
+	crash::SetGameInfo("OLDGAME001", "Old Game Title", "game");
+	crash::SetGuestSnapshot("OldThread", 0x1234, 0x08804000, 0x08804100, 0x09fff000, 1, 2);
+	crash::Stop();
+	crash::Start(cfg);
+	crash::CaptureFatal("restart without old session state");
+	crash::Stop();
+	auto reports = ReportDirs(dir);
+	CHECK(reports.size() == 1);
+	if (!reports.empty()) {
+		const std::string json = ReadAll(reports[0] / "report.json");
+		CHECK(json.find("OLDGAME001") == std::string::npos);
+		CHECK(json.find("Old Game Title") == std::string::npos);
+		CHECK(json.find("OldThread") == std::string::npos);
+		CHECK(json.find("old_renderer") == std::string::npos);
+		CHECK(json.find("OldGPU") == std::string::npos);
+		CHECK(json.find("\"approximate\":true") != std::string::npos);
+	}
+	crash::ClearQueue(dir);
+}
+
 TEST(crash_prune_bounds_retention) {
 	fs::path dir = CrashTempDir("prune");
 	std::error_code ec;
@@ -202,6 +236,63 @@ TEST(crash_prune_bounds_retention) {
 }
 
 #ifndef _WIN32
+TEST(crash_stack_overflow_captures_signal) {
+	fs::path dir = CrashTempDir("stackoverflow");
+	const int pid = fork();
+	CHECK(pid >= 0);
+	if (pid == 0) {
+		alarm(10);
+		crash::Config cfg = BaseConfig(dir, "runtime");
+		crash::Start(cfg);
+		volatile char sink = 0;
+		OverflowRecurse(&sink, 0);
+		_exit(0);
+	}
+	int status = 0;
+	CHECK(waitpid(pid, &status, 0) == pid);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+	crash::FinalizePending(dir);
+	auto reports = ReportDirs(dir);
+	CHECK(reports.size() == 1);
+	if (!reports.empty()) {
+		const std::string json = ReadAll(reports[0] / "report.json");
+		CHECK(json.find("\"kind\":\"signal\"") != std::string::npos);
+		CHECK(json.find("\"signal_number\":11") != std::string::npos);
+		CHECK(json.find("\"registers\":{\"") != std::string::npos);
+	}
+	crash::ClearQueue(dir);
+}
+
+TEST(crash_concurrent_signal_children_write_distinct_reports) {
+	fs::path dir = CrashTempDir("concurrent");
+	int pids[2] = {-1, -1};
+	for (int i = 0; i < 2; i++) {
+		pids[i] = fork();
+		CHECK(pids[i] >= 0);
+		if (pids[i] == 0) {
+			alarm(10);
+			crash::Config cfg = BaseConfig(dir, "runtime");
+			crash::Start(cfg);
+			crash::SetGameInfo(i == 0 ? "CONCUR0001" : "CONCUR0002", "Concurrent Game", "game");
+			raise(SIGSEGV);
+			_exit(0);
+		}
+	}
+	for (int i = 0; i < 2; i++) {
+		int status = 0;
+		CHECK(waitpid(pids[i], &status, 0) == pids[i]);
+		CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+	}
+	crash::FinalizePending(dir);
+	auto reports = ReportDirs(dir);
+	CHECK(reports.size() == 2);
+	std::string ids;
+	for (const auto &r : reports) ids += ReadAll(r / "report.json");
+	CHECK(ids.find("CONCUR0001") != std::string::npos);
+	CHECK(ids.find("CONCUR0002") != std::string::npos);
+	crash::ClearQueue(dir);
+}
+
 TEST(crash_signal_handler_finalizes_next_start) {
 	fs::path dir = CrashTempDir("signal");
 	const int pid = fork();

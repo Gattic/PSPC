@@ -1,6 +1,7 @@
 # Opt-In Crash Reporting — Design and Plan
 
-Status: proposed design and implementation plan. No part of this system is implemented yet.
+Status: implemented. Linux and live-collector verification are recorded in section 10;
+Windows runtime/UI checks still need a Windows host.
 
 PSPC should be able to capture what went wrong when it crashes, store a bounded report
 locally and (when the user has opted in) deliver it to the project's crash collector so a
@@ -664,3 +665,45 @@ by `pspc-web`'s `crash_collector` service behind Cloudflare Tunnel/Nginx and rea
 over HTTPS. Release builds default `PSPC_CRASH_URL` to `https://pspc.online`; plain HTTP
 endpoints are rejected, in which case opted-in builds store reports locally and the prompt
 says so.
+
+
+## 10. Implementation and verification record
+
+Implementation is complete on the `pspc-crash-reporting-plan` branch: settings and
+first-use prompts for Linux GTK, Windows and Android; POSIX/Windows native capture and
+Android Java exception reporting; report schema, redaction, bounded retention and
+opt-out cleanup; desktop/Android uploaders; the standard-library collector; and
+documentation. The default HTTPS endpoint is `https://pspc.online`.
+
+Verification run on the Linux x86_64 development machine on 2026-12-30:
+
+- `pspc_unittests`: **183 tests, 0 failures** (including endpoint resolution, raw
+  finalization/redaction/guest snapshot, restart state reset, stack-overflow capture,
+  concurrent signal children, upload claim/retry/drop limits and collector settings).
+- `python3 tests/runtime/test_crash_runtime.py --pspc build/CrashVerify2/bin/pspc`:
+  passed — default-off creates no crash files; enabled fatal/signal capture preserves
+  exit codes, guest state, redaction and logs; local TLS collector upload matches
+  `report.json` and deletes the queued copy; plain-HTTP override leaves the report
+  queued.
+- `cd server && python3 -m unittest discover -s tests -v`: **202 tests OK** (2 skipped),
+  including the crash collector validation, storage, body/rate limits, admin CLI and
+  TLS/proxy tests.
+- Android (`ANDROID_HOME=/home/robert/Android/Sdk ./gradlew --offline assembleDebug
+  assembleRelease`): debug and release APKs built; generated `BuildConfig.PSPC_CRASH_URL`
+  is `https://pspc.online` for both; merged manifests set
+  `android:usesCleartextTraffic="false"`; non-HTTPS `PSPC_CRASH_URL` Gradle override was
+  rejected.
+- Live collector end to end: an instrumented fatal guest run (`crash_reports=1`, isolated
+  XDG state, no endpoint override) produced a 24,461-byte `report.json` (SHA-256
+  `3965a78fd64c754152cbe109ec4c51f2c39e541e55ed58588949510edb30795a`) with
+  `upload.endpoint` `https://pspc.online`; the next run uploaded it over HTTPS and
+  removed the local report/claim. The collector stored report
+  `20261230T142026Z-6b0d6c0e786a7bcb` with the same 24,461 bytes and SHA-256; its
+  metadata row reports schema 1, platform `linux`, app version `0.1.2`, kind `fatal`.
+  `GET https://pspc.online/v1/info` returned 200, and plain HTTP to `/v1/crashes`
+  returned 403 `https_required`.
+- Not run on this dev machine: Windows SEH/stack-overflow/UI runs (no Windows host or
+  MinGW toolchain) and the AT-SPI GTK dialog automation (X11 accessibility bus
+  unavailable in this session). Their implementations are present and reviewed; run
+  the Windows matrix and the opt-in GTK UI check on a host with those environments before
+  release.
