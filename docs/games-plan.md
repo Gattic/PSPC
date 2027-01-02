@@ -121,9 +121,10 @@ What went in:
 - **Verify:** non-silent menus and battles in every game (needs the game images). Deliberately
   muting a voice shows up.
 
-### 0.2 Interpreter against the native references (S)
+### 0.2 Interpreter against the native references (S) — done
 - **The change:** `smoke_games.py --interp --refs-mode aot` compares interpreted frames with the
-  native references. With the clock fixed they should be identical. That makes every game a
+  native references; `--refs-mode` selects the reference directory independently of the run mode
+  (default: the run mode). With the clock fixed they should be identical. That makes every game a
   differential test of the recompiler, as pspautotests already are.
 - **The cost:** an interpreted run of MHFU's 36600 VBlanks takes about 8 minutes. Run it before
   recompiler changes, not on every commit.
@@ -209,12 +210,13 @@ What went in:
     destroy the missile launchers), so the game logic runs.
 - **1.3.1 (part of 2.1):** missions run at 22-35 VBlanks/s (24-38 ms of GE time per VBlank,
   9.7k-11.5k primitives). That is the main reason to do 2.1.
-- **1.3.2 (S):** at the story's start, `media_engine.cpp` `SetupStreams` warns "unexpected
+- **1.3.2 (S) — done:** at the story's start, `media_engine.cpp` `SetupStreams` warns "unexpected
   stream count: 30720". The disc's PMF files have count 2 at offset 0x80, so the header PSPC
-  passes in isn't the file's. The fallback plays the movie; fix the header source.
-- **1.3.3 (S, low):** stub the four `sceNetApDialogDummy` NIDs (3811281e, bb73ff67, ca9be5bf,
-  f213be65). They are unresolved imports now; only infrastructure multiplayer could reach them,
-  and PPSSPP doesn't implement them either.
+  passes in isn't the file's. `PsmfPlayer` now remembers the PSMF header's offset (SetPsmfOffset)
+  and seeks there, not to file offset 0, when it re-reads the header on a backward seek.
+- **1.3.3 (S, low) — done:** the four `sceNetApDialogDummy` NIDs (3811281e, bb73ff67, ca9be5bf,
+  f213be65) are registered as returning 0, so they resolve instead of logging unresolved imports.
+  Only infrastructure multiplayer could reach them, and PPSSPP doesn't implement them either.
 - **1.3.4 (S):** the main menu's ticker says "SYSTEM ERROR - - - RECONNECTING...". It's
   probably the game reporting that the WLAN is off; check it once with networking on.
 
@@ -325,12 +327,22 @@ What went in:
     measurements.
 - **Work, measured stage by stage with `PSPC_GPU_STATS`:**
   - (a) Bit-exact SIMD versions of `GERowSum4`, `GEDot3`, `GENormalize3` and the lighting loop.
-    The exact path stays the definition: compare the two on every vertex in a test build.
+    Done in code: `GERowSum4` was already SSE2; `GEDot3` and `GENormalize3` use SSE2 product
+    lanes with the scalar `GERowSum`; the lighting loop's four-channel color factors, products,
+    scaling, accumulation and RGBA packing are SSE2 as well, with scalar fallbacks on other
+    hosts. Random bit-exact comparison tests cover the math helpers and lighting color
+    operations (`gpu_math_*_simd_match_scalar`). Retail-scene timing and checkpoint byte-identity
+    still need the unavailable game images.
   - (b) Vertex decoding specialised per vertex format: templates per format, instead of decoding
-    field by field.
+    field by field. Done for static vertices in `vertex.cpp`: format reads are dispatched once per
+    field to templated 3-component/2-component/weight readers, and morph color reads decode each
+    frame once; `test_gpu_vertex.cpp` covers through, transform, morph and skinning cases.
   - (c) Transform of large indexed draws in parallel chunks. `ReadVertex` already pre-transforms
-    into a cache.
+    into a cache (superseded by the parallel transform across draws above).
   - (d) `binner::Flush` on `TargetChanged`: avoid flushes when the target doesn't really change.
+    Done in `ge_core.cpp`/`binner.cpp`: a target command whose unpacked framebuffer/depth target
+    fields are unchanged no longer flushes the pending batch. Retail-scene timing and checkpoint
+    verification are still pending the unavailable game images.
 - **Verify:**
   - every checkpoint byte-identical;
   - the gpu pspautotests unchanged;
@@ -338,27 +350,26 @@ What went in:
     more;
   - the other games faster too.
 
-### 2.2 Ad hoc networking keeping real time (M)
+### 2.2 Ad hoc networking keeping real time (M) — done
 - **The problem:** `sceNetAdhocctlInit` (`net_adhocctl.cpp`) calls `net::HostSocketOpened()`,
   which keeps real time until `CtlShutdown`. `sched::IdleUntil` then sleeps for real, and
   `--fast-time` stops working.
   - Battlefront II calls it at boot even in single player. With networking on, 3000 VBlanks of
     boot took 68 s; with it off, 4500 VBlanks took 18 s.
   - PPSSPP blocks only while logging in.
-- **The change:** keep real time only while a guest thread waits on the network (`WaitFor`
-  already does) or while connected or scanning.
-- **Verify:**
-  - Battlefront II boots as fast with networking on as with it off;
-  - `tools/net_selftest.py` passes;
-  - the two-instance joins in `docs/gamespy-server.md` and `docs/combat-ops-server.md` still
-    work.
+- **The change:** `sceNetAdhocctlInit` no longer opens a host-socket real-time hold. Real time is
+  held only by `WaitFor` while a guest waits on the network and by the session while the state is
+  connected, in game mode or scanning.
+- **Verified:** `tools/net_selftest.py --fast-time adhoc` passes (host and client, 1.7 s).
+- **Verify:** Battlefront II boots as fast with networking on as with it off; the two-instance
+  joins in `docs/gamespy-server.md` and `docs/combat-ops-server.md` still work (needs the games).
 
 ### 2.3 Fresh native code (S)
 - **The change:** rebuild Daxter and Combat Ops, and build Battlefront II.
   - `pspc_build.py` already rebuilds a module whose hints are newer than its DLL.
   - Since Phase 0, a first build also survives Daxter's stack switches and records its hints.
-- **Also:** the launcher could say when hints are newer than the native code ("native code can be
-  improved: Build"), so players' builds don't go stale.
+- **Also (done):** both launchers say when hints are newer than the native code ("native code can
+  be improved: Build"), so players' builds don't go stale.
 
 ### 2.4 Online checkpoints (M, optional)
 The server documents have manual two-instance procedures. A scripted version would protect the

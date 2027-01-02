@@ -67,6 +67,8 @@ void Status() {
 		auto n = Native(*game);
 		text += std::string(frontend::NativeLabel(n.state)) + " — " + std::to_string(n.built) + "/" +
 				std::to_string(n.total) + " modules; " + std::to_string(n.failed) + " failed";
+		if (n.state == frontend::Native::Stale && !n.pspcChanged)
+			text += "\nNative code can be improved: Build.";
 		if (!n.error.empty())
 			text += "\n" + n.error;
 	}

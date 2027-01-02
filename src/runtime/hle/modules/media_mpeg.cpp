@@ -490,8 +490,9 @@ int sceMpegRegistStream(u32 mpeg, u32 streamType, u32 streamNum) {
 	default: LOGD("MPEG", "sceMpegRegistStream(%i): unknown stream type", streamType); break;
 	}
 	// On hardware the id is the address of the stream's slot in the mpeg data, 0x440 bytes each
-	// from 0x12C0 past the handle (video/mpeg/basic).
-	u32 sid = ctx->handle + 0x12C0 + 0x440 * (u32)ctx->registeredStreams++;
+	// from 0x12C0 past the 64-byte-aligned data base (video/mpeg/basic).
+	const u32 dataBase = (ctx->workArea + 63u) & ~63u;
+	u32 sid = dataBase + 0x12C0 + 0x440 * (u32)ctx->registeredStreams++;
 	if (!ctx->handle || ctx->streamMap.count(sid)) sid = g_streamIdGen++;
 	StreamInfo info;
 	info.type = (int)streamType;
@@ -929,7 +930,7 @@ u32 sceMpegAvcDecodeFlush(u32 mpeg) {
 	MpegContext *ctx = getMpegCtx(mpeg);
 	if (!ctx) return (u32)-1;
 	if (ctx->nal && ctx->nal->decoder.IsOpen()) ctx->nal->decoder.Flush();
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 // Seeking in MP4 mode: what was fed in and not yet shown is dropped.
@@ -940,7 +941,7 @@ u32 sceMpegFlushAu(u32 mpeg) {
 		ctx->nal->au.clear();
 		if (ctx->nal->decoder.IsOpen()) ctx->nal->decoder.Flush();
 	}
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 int sceMpegInitAu(u32 mpeg, u32 bufferAddr, u32 auPointer) {
@@ -1125,21 +1126,34 @@ int sceMpegGetAvcAu(u32 mpeg, u32 streamId, u32 auAddr, u32 attrAddr) {
 		streamInfo->second.needsReset = false;
 	}
 
-	// The data isn't copied to the es buffer; the decode reads the stream itself.
+	// The data isn't copied to the es buffer; the decode reads the stream itself, but the AU's
+	// size, timing and reference flag are what the stream says (an AUD-to-AUD access unit).
 	ctx->auStream[auAddr] = streamInfo->second.num;
-	avcAu.esSize = MPEG_AVC_ES_SIZE;
-
 	int result = 0;
-	avcAu.pts = ctx->mediaengine->getVideoTimeStamp() + ctx->mpegFirstTimestamp;
-	avcAu.dts = avcAu.pts - videoTimestampStep;
-	if (ctx->mediaengine->IsVideoEnd()) {
-		avcAu.dts = -1;
-		result = (int)SCE_MPEG_ERROR_NO_DATA;
+	media::AccessUnitInfo info;
+	ctx->mediaengine->setVideoStream(streamInfo->second.num);
+	if (!ctx->mediaengine->IsVideoEnd() && ctx->mediaengine->PeekVideoAu(&info) && info.size > 0) {
+		avcAu.esSize = info.size;
+		if (info.pts >= 0) {
+			avcAu.pts = info.pts;
+			avcAu.dts = info.dts >= 0 ? info.dts : info.pts;
+		} else {
+			avcAu.pts = 0;
+			avcAu.dts = 0;
+		}
+		if (mem::IsValidAddress(attrAddr)) W32(attrAddr, info.nalRefIdc);
+	} else {
+		avcAu.esSize = MPEG_AVC_ES_SIZE;
+		avcAu.pts = ctx->mediaengine->getVideoTimeStamp() + ctx->mpegFirstTimestamp;
+		avcAu.dts = avcAu.pts - videoTimestampStep;
+		if (ctx->mediaengine->IsVideoEnd()) {
+			avcAu.dts = -1;
+			result = (int)SCE_MPEG_ERROR_NO_DATA;
+		}
+		// Jeanne d'Arc passes 0 as attrAddr.
+		if (result == 0 && mem::IsValidAddress(attrAddr)) W32(attrAddr, 1);
 	}
 	avcAu.write(auAddr);
-
-	// Jeanne d'Arc passes 0 as attrAddr.
-	if (result == 0 && mem::IsValidAddress(attrAddr)) W32(attrAddr, 1);
 	return (int)Delay((u32)result, 100);
 }
 
@@ -1259,14 +1273,14 @@ u32 sceMpegFlushAllStream(u32 mpeg) {
 		ring->packetsRead = 0;
 		ring->packetsWritePos = 0;
 	}
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 u32 sceMpegFlushStream(u32 mpeg, int stream_addr) {
 	if (!mem::IsValidAddress((u32)stream_addr)) return (u32)-1;
 	MpegContext *ctx = getMpegCtx(mpeg);
 	if (!ctx) return (u32)-1;
-	return 0;
+	return Delay(0, mpegDecodeErrorDelayUs);
 }
 
 u32 sceMpegAvcCopyYCbCr(u32 mpeg, u32 sourceAddr, u32 YCbCrAddr) {
@@ -1683,8 +1697,10 @@ void Register_sceMpegbase() {
 	    HLEFN(0x91929A21, sceMpegBaseCscAvc),
 	    HLEFN(0x304882E1, sceMpegBaseCscAvcRange),
 	    HLEFN(0x7AC0321A, sceMpegBaseYCrCbCopy),
+	    HLESTUB(0xAC9E717E, "sceMpegbase_AC9E717E"),
 	};
 	hle::RegisterModule("sceMpegbase", funcs);
+	hle::RegisterModule("sceMpegbase_driver", funcs);
 }
 
 }  // namespace mediahle

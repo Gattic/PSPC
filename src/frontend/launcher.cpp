@@ -777,7 +777,7 @@ void Status(const Game &game, DetailRects &d) {
 	} else if (n.state == Native::Stale) {
 		d.statusText = L"Native code out of date";
 		d.statusNote = n.pspcChanged ? L"PSPC changed since it was built. Play offers to rebuild it."
-		                             : L"The last session ran code it doesn't cover yet. Play offers to rebuild it.";
+		                             : L"Native code can be improved: Build. Play offers to rebuild the code the last session ran.";
 		d.statusColor = ui::kAmber;
 		d.buildLabel = L"Rebuild";
 	} else {

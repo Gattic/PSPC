@@ -3,7 +3,8 @@
 """Boot every game in Games/ headless and check how far it gets.
 
 Usage: smoke_games.py [--pspc PATH] [--flash0 DIR] [--aot-dir DIR] [--games DIR] [--interp]
-                      [--jobs N] [--out DIR] [--refs DIR] [--record] [--seconds N] [filter ...]
+                      [--refs-mode aot|interp] [--audio] [--jobs N] [--out DIR] [--refs DIR]
+                      [--record] [--seconds N] [filter ...]
 
 Each game runs with --fast-time and --dump-frames, with its scripted input from
 tools/smoke_inputs.txt ("<disc id or file stem> <vblank>:<BUTTONS>[:<frames>] ... [osk=<text>]").
@@ -12,9 +13,11 @@ Games with checkpoints in tools/checkpoints.txt run until their last checkpoint'
 --exit-vblank), so a run ends at the same point in game time however busy the machine is, and the
 frames at the checkpoints are compared with references recorded on this machine: --record writes
 them to --refs/<aot|interp>/<game>/ (game frames stay out of the repository), with PNG copies to
-look at. A checkpoint passes when its frame is identical to the reference or, for one marked ~N,
-when at most N% of its pixels differ (a screen that animates differently from run to run). Games
-without checkpoints run --seconds of wall time and only report how far they got.
+look at. --refs-mode picks the reference directory independently of the run mode, so
+`--interp --refs-mode aot` checks interpreted frames against the native references. A checkpoint
+passes when its frame is identical to the reference or, for one marked ~N, when at most N% of its
+pixels differ (a screen that animates differently from run to run). Games without checkpoints run
+--seconds of wall time and only report how far they got.
 
 Firmware roots come from the runtime's selected profile, with --flash0 overriding its read-only
 tree. Discovery/migration runs once before the parallel guests; other user settings remain
@@ -38,6 +41,7 @@ import pathlib
 import shutil
 import struct
 import subprocess
+import wave
 import sys
 import tempfile
 import wave
@@ -169,6 +173,8 @@ def run_one(args, game, presses, points, flash0):
         cmd += ['--dump-audio', str(audio)]
     if args.interp:
         cmd.append('--interp')
+    if args.audio:
+        cmd += ['--dump-audio', str(out / 'audio.wav')]
     for p in presses:
         # osk=<text>: what the system keyboard returns (a|b|c for successive keyboards).
         cmd += ['--osk-text', p[4:]] if p.startswith('osk=') else ['--press', p]
@@ -268,6 +274,7 @@ def record(result, refs, args, flash0):
         write_png(refs / frame_name(vb), (refs / frame_name(vb)).with_suffix('.png'))
     meta = {'pspc': str(pathlib.Path(args.pspc).resolve()), 'flash0': str(flash0) if flash0 else None,
             'aot_dir': args.aot_dir, 'interp': args.interp,
+            'refs_mode': 'interp' if args.interp else 'aot',
             'recorded': datetime.datetime.now().isoformat(timespec='seconds'),
             'checkpoints': {str(vb): label for vb, _, label in result['points']}}
     (refs / 'meta.json').write_text(json.dumps(meta, indent=1) + '\n', encoding='utf-8')
@@ -284,6 +291,8 @@ def main():
     ap.add_argument('--max-seconds', type=int, default=600, help='wall-time limit for checkpoint runs')
     ap.add_argument('--every', type=int, default=300, help='dump a frame every N VBlanks (no checkpoints)')
     ap.add_argument('--interp', action='store_true')
+    ap.add_argument('--refs-mode', choices=('aot', 'interp'),
+                    help='which reference directory to use (default: the run mode)')
     ap.add_argument('--audio', action='store_true',
                     help='dump mixer output to audio.wav per game and report each checkpoint\'s RMS level')
     ap.add_argument('--jobs', type=int, default=2)
@@ -318,7 +327,8 @@ def main():
         jobs.append((g, presses, points))
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
         results = list(ex.map(lambda j: run_one(args, *j, flash0), jobs))
-    mode = 'interp' if args.interp else 'aot'
+    run_mode = 'interp' if args.interp else 'aot'
+    mode = args.refs_mode or run_mode
     bad = 0
     for r in results:
         failed = r['status'].startswith(('CRASH', 'HUNG', 'TOO SLOW')) or r['distinct'] <= 1

@@ -18,9 +18,11 @@ Where the work differs from the plan below:
 - **3.4 (vblank):** as planned, plus the flag and hcount follow the clock, interrupts pending
   together run in number order, and the first vblank comes 500 us after boot (the window all the
   phase-sensitive recordings agree with). The message dialog's start-up is 549.8 ms.
-- **5.4 (sceMpeg):** the small items are in; GetAvcAu's real AU parsing (the L part) is not, so
-  the mpeg/pmf tests stay known differences with smaller diffs.
-- **5.5 (psmfplayer):** not done. Neither item makes a test pass, and both change what games see.
+- **5.4 (sceMpeg):** the small items and GetAvcAu's real AU parsing are done; the full demuxer
+  fidelity (the L part) is not, so the mpeg/pmf tests stay known differences with smaller diffs.
+- **5.5 (psmfplayer):** GetVideoData is done (a new frame is required before writing); the loop
+  restart stall is not done. Calibrating it needs the absent `video/psmfplayer/configplayer`
+  fixture/hardware measurement, and it is low-confidence and host0-only.
 - **6.3:** the extended memory fixes every line of `threads/threads/create` but the priority one,
   which needs a 1 us wait timeout and sceKernelCreateThread's cost to disagree with the other
   tests that calibrate them.
@@ -419,24 +421,23 @@ Several `media_mpeg.cpp` fixes:
 - **InitAu:** writes the buffer address and an esSize of 0; the stream number is kept elsewhere.
 - **GetAtracAu with no data:** returns 0 pts/dts and 0 size, and doesn't yield.
 - **AtracDecode with an empty AU:** yields and returns 807f00fd.
-- **GetAvcAu:** takes a real AU:
-  - size from AUD to AUD;
-  - pts/dts only when the AU starts a PES with a PTS;
-  - attr from nal_ref_idc.
-
-  This is the L part.
-- **AvcDecode:** zeroes esSize and keeps the pts.
-- **RingbufferAvailableSize:** counts packs as AUs are consumed.
-- **Flush:** yields.
-- **RegistStream:** returns `AlignUp(data, 64) + 0x12C0`.
+- **GetAvcAu (done):** takes a real AU: `VideoDemux::PeekAccessUnit` reports size from AUD to AUD,
+  pts/dts only when the AU starts a PES with a PTS, and attr from nal_ref_idc without consuming
+  the AU the decoder will step.
+- **AvcDecode:** zeroes esSize and keeps the pts (already present).
+- **RingbufferAvailableSize:** counts packs as AUs are consumed (already present).
+- **Flush (done):** yields.
+- **RegistStream (done):** returns `AlignUp(data, 64) + 0x12C0` for the first stream, with
+  `0x440` per further registered stream.
 
 These fix most of `video/mpeg/basic`, `video/pmf` and `video/pmf_simple`. They are unlikely to make
 them pass exactly; see the known-differences section. Daxter's intro movie plays through sceMpeg,
 so every change is checked against it, as are SFLS's cutscenes.
 
 ### 5.5 PSMF player (S, partial)
-- **GetVideoData:** fails without writing when no new frame is due. That gives about 50 writes in
-  `video/psmfplayer/playmode`, where hardware does 51.
+- **GetVideoData (done):** fails without writing when no new frame is due, so
+  `video/psmfplayer/playmode` gets about 50 writes instead of the previous always-write path;
+  hardware does 51. Verified by build/CTest, not the pspautotests fixture.
 - **Loop restart:** `video/psmfplayer/configplayer` stalls about 100 calls when the video loops,
   probably re-buffering from host0 over USB. A calibrated delay is possible but low-confidence, and
   only safe for host0.

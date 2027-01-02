@@ -244,8 +244,10 @@ with a disc in the drive at boot the XMB starts it at once, as a PSP with UMD au
 * MP4 with B-frames: Windows' decoder gives each picture one access unit late (as the ME would
   with reordering), and msvideo never asks for the last one, so it ends on the second-to-last
   picture. Whether the player should go back to the list at the end is unverified.
-* Unimplemented VSH-only libraries log once and return 0: `sceUtility_private` (the plugins'
-  dialogs), network/adhoc/NP pieces (`sceNetAdhocDownload`, `sceNetApctl_lib`...), `sceUsbCam`,
-  `sceG729`, `sceAsfParser` exports, `sceMlnBridge`, `sceMpegbase_AC9E717E` (called once by
-  msvideo). None of them is on a path walked so far.
-* The net code uses its own MAC address (net.cpp) rather than the one sceIdStorage reports.
+* VSH-only exports that have no implementation but are now registered as stubs so imports
+  resolve (unimplemented calls still log once and return 0): `sceG729`, `sceUsbCam`/driver,
+  `sceMlnBridge_msapp`/driver, and `sceMpegbase_AC9E717E`. Libraries with no NID data in the
+  repository (`sceMgVideo`, `sceAsfParser`) still fall back to the loader's unimplemented-import
+  path; none of them is on a path walked so far.
+* The net code uses the MAC address from `sceIdStorage` (`console::Get().mac`), including for
+  extra instances on one PC (`net_host.cpp`).

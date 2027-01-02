@@ -11,4 +11,5 @@ void Register_Misc() {
 	Register_FontLibraries();
 	Register_MediaLibraries();
 	Register_ChnnlsvLibraries();
+	Register_VshStubLibraries();
 }

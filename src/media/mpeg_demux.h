@@ -109,6 +109,14 @@ struct AccessUnit {
 	s64 dts = -1;
 };
 
+// What sceMpegGetAvcAu reports about the next access unit without consuming it.
+struct AccessUnitInfo {
+	u32 size = 0;
+	s64 pts = -1;
+	s64 dts = -1;
+	u8 nalRefIdc = 0;
+};
+
 class VideoDemux {
 public:
 	// read pulls up to `size` more bytes of program stream into dst and returns how many it
@@ -124,6 +132,8 @@ public:
 	// The next complete access unit. With endOfStream, the data that ran out ends the last one;
 	// otherwise an AU is only complete once the next one's delimiter has been seen.
 	bool NextAccessUnit(AccessUnit *au, bool endOfStream);
+	// The next access unit's size and timing without consuming it.
+	bool PeekAccessUnit(AccessUnitInfo *info, bool endOfStream);
 	// True once the program stream end code went by.
 	bool SawEndCode() const { return sawEndCode_; }
 	// Nothing buffered: neither unparsed program stream nor unclaimed elementary stream.

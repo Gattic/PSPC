@@ -3,6 +3,7 @@
 //
 // GE arithmetic tables, measured on hardware by PPSSPP (GPU/Software/GEMath.cpp).
 #include "gpu/gemath.h"
+#include "gpu/gemath_simd.h"
 
 namespace gpu {
 
@@ -148,14 +149,18 @@ float GERsqrt(float d) {
 	return ScaleByPow2((float)q, -16 - (e >> 1), 0);
 }
 
-float GEDot3(const float *a, const float *b) {
+float GEDot3Scalar(const float *a, const float *b) {
 	GERowTerm terms[3];
 	for (int i = 0; i < 3; ++i)
 		terms[i] = GEProduct(TruncateToFloat24(a[i]), TruncateToFloat24(b[i]));
 	return GERowSum(terms, 3);
 }
 
-float GENormalize3(float *v, float d2) {
+float GEDot3(const float *a, const float *b) {
+	return GEDot3SIMD(a, b);
+}
+
+float GENormalize3Scalar(float *v, float d2) {
 	if (!(d2 > 0.0f) || !std::isfinite(d2))
 		return 0.0f;
 	const float r = GERsqrt(d2);
@@ -164,6 +169,10 @@ float GENormalize3(float *v, float d2) {
 		v[i] = GERowSum(&t, 1);
 	}
 	return ProductToFloat24((double)d2 * r);
+}
+
+float GENormalize3(float *v, float d2) {
+	return GENormalize3SIMD(v, d2);
 }
 
 static inline int Clz32NonZero(u32 v) {

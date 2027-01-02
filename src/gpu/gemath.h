@@ -178,8 +178,10 @@ inline float GEScreenZ(float clipZ, float clipW, float zScale, float zCenter) {
 }
 
 float GEDot3(const float *a, const float *b);
+float GEDot3Scalar(const float *a, const float *b);
 // Normalizes v[0..2] like the GE; returns the length (0 leaves v alone). d2 = GEDot3(v, v).
 float GENormalize3(float *v, float d2);
+float GENormalize3Scalar(float *v, float d2);
 inline float GENormalize3(float *v) {
 	return GENormalize3(v, GEDot3(v, v));
 }

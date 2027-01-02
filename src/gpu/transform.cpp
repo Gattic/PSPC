@@ -37,8 +37,7 @@ struct Color4i {
 
 static inline Color4i ColorFactor(u32 rgba) {
 	Color4i r;
-	for (int i = 0; i < 4; ++i)
-		r.c[i] = (int)((rgba >> (8 * i)) & 0xFF) * 2 + 1;
+	Int4FromBytes2Plus1(rgba, r.c);
 	return r;
 }
 
@@ -48,24 +47,25 @@ static inline bool IsLargerThanHalf(const Color4i &v) {
 
 static inline Color4i LightProduct(const Color4i &l, const Color4i &m) {
 	Color4i r;
-	for (int i = 0; i < 4; ++i)
-		r.c[i] = (l.c[i] * m.c[i]) >> 10;
+	Int4MulShift10(l.c, m.c, r.c);
 	return r;
 }
 
 static inline Color4i LightScale(const Color4i &x, float f) {
 	const int s = std::clamp((int)(256.0f * f), 0, 256);
+	int x2[4] = {x.c[0] * 2 + 1, x.c[1] * 2 + 1, x.c[2] * 2 + 1, x.c[3] * 2 + 1};
+	const int mul[4] = {2 * s + 1, 2 * s + 1, 2 * s + 1, 2 * s + 1};
 	Color4i r;
-	for (int i = 0; i < 4; ++i)
-		r.c[i] = ((x.c[i] * 2 + 1) * (2 * s + 1)) >> 10;
+	Int4MulShift10(x2, mul, r.c);
 	return r;
 }
 
+static inline void AddColor(int acc[4], const Color4i &v) {
+	AddInt4(acc, v.c);
+}
+
 static inline u32 ToRGBA(const int c[4]) {
-	u32 r = 0;
-	for (int i = 0; i < 4; ++i)
-		r |= (u32)std::clamp(c[i], 0, 255) << (8 * i);
-	return r;
+	return PackClampedBytes4(c);
 }
 
 struct LightState {
@@ -600,8 +600,7 @@ void ProcessLighting(const TransformState &s, RVertex &vertex, const float model
 		};
 		if (ls.ambient) {
 			const Color4i la = scaleAttSpot(LightProduct(ls.ambientColorFactor, mac));
-			for (int i = 0; i < 4; ++i)
-				final_color[i] += la.c[i];
+			AddColor(final_color, la);
 		}
 		float diffuse_factor = 0.0f;
 		if (ls.diffuse || ls.specular) {
@@ -612,8 +611,7 @@ void ProcessLighting(const TransformState &s, RVertex &vertex, const float model
 		if (ls.diffuse) {
 			const Color4i mdc = state.colorForDiffuse ? colorFactor : state.materialDiffuse;
 			const Color4i ld = scaleAttSpot(LightScale(LightProduct(ls.diffuseColorFactor, mdc), diffuse_factor));
-			for (int i = 0; i < 4; ++i)
-				final_color[i] += ld.c[i];
+			AddColor(final_color, ld);
 		}
 		if (ls.specular && diffuse_factor >= 0.0f) {
 			float H[3];
@@ -626,8 +624,7 @@ void ProcessLighting(const TransformState &s, RVertex &vertex, const float model
 			if (specular_factor > 0.0f) {
 				const Color4i msc = state.colorForSpecular ? colorFactor : state.materialSpecular;
 				const Color4i lsp = scaleAttSpot(LightScale(LightProduct(ls.specularColorFactor, msc), specular_factor));
-				for (int i = 0; i < 4; ++i)
-					specular_color[i] += lsp.c[i];
+				AddColor(specular_color, lsp);
 			}
 		}
 	}
