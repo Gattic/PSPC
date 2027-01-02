@@ -56,7 +56,7 @@ public class PspcApplication extends Application {
             }
         } catch (PackageManager.NameNotFoundException ignored) {
         }
-        final String endpoint = crashEndpoint(app);
+        final String endpoint = PspcEnv.crashEndpointNormalized(app);
         StringWriter stackWriter = new StringWriter();
         throwable.printStackTrace(new PrintWriter(stackWriter));
         String fullStack = stackWriter.toString();
@@ -65,35 +65,8 @@ public class PspcApplication extends Application {
         if (message.length() > 2048) message = message.substring(0, 2048);
 
         try {
-            JSONObject root = new JSONObject();
-            root.put("schema", 1);
-            root.put("crash_id", id);
-            root.put("kind", "java_exception");
-            root.put("process", "android-java");
-            root.put("time_utc", isoFormat.format(now));
-
-            JSONObject build = new JSONObject();
-            build.put("platform", "android");
-            build.put("version", version);
-            build.put("build_id", "");
-            build.put("version_code", versionCode);
-            root.put("build", build);
-
-            JSONObject environment = new JSONObject();
-            environment.put("os", "Android");
-            environment.put("os_version", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
-            environment.put("kernel", System.getProperty("os.version", ""));
-            environment.put("cpu_model", Build.HARDWARE);
-            environment.put("logical_cores", Runtime.getRuntime().availableProcessors());
-            environment.put("physical_cores", Runtime.getRuntime().availableProcessors());
-            environment.put("memory_mb", Runtime.getRuntime().maxMemory() / (1024 * 1024));
-            environment.put("device", (Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " " + Build.MODEL);
-            environment.put("abi", Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "");
-            root.put("environment", environment);
-            root.put("runtime", new JSONObject());
-            root.put("game", new JSONObject());
-            root.put("upload", new JSONObject().put("endpoint", endpoint.isEmpty() ? JSONObject.NULL : endpoint));
-
+            JSONObject root = BugReporter.commonSections(
+                    id, "java_exception", "android-java", now, isoFormat, version, versionCode, endpoint);
             JSONObject crash = new JSONObject();
             crash.put("signal", JSONObject.NULL);
             crash.put("signal_number", JSONObject.NULL);
@@ -123,18 +96,6 @@ public class PspcApplication extends Application {
                 stack.put(frame);
             }
             root.put("stack", stack);
-            root.put("guest", new JSONObject().put("approximate", true).put("thread", JSONObject.NULL)
-                    .put("threads", new JSONArray()));
-            JSONArray modules = new JSONArray();
-            JSONObject module = new JSONObject();
-            module.put("name", "app");
-            module.put("role", "host");
-            module.put("build_id", version);
-            module.put("base", "0x0");
-            module.put("size", 0);
-            modules.put(module);
-            root.put("modules", modules);
-            root.put("log_tail", new JSONObject().put("truncated", false).put("lines", new JSONArray()));
 
             File temp = new File(reports, id + ".tmp");
             CrashUploader.deleteRecursively(temp);
@@ -153,11 +114,5 @@ public class PspcApplication extends Application {
         } catch (Throwable ignored) {
             // Disk full, invalid JSON, etc.: the process is already crashing.
         }
-    }
-
-    private static String crashEndpoint(Application app) {
-        String endpoint = PspcEnv.crashEndpoint(app);
-        while (endpoint.endsWith("/")) endpoint = endpoint.substring(0, endpoint.length() - 1);
-        return endpoint;
     }
 }

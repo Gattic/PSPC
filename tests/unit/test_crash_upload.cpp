@@ -61,6 +61,34 @@ struct TransportLog {
 
 }  // namespace
 
+TEST(crash_bug_report_uploads_through_queue) {
+	fs::path dir = UploadTempDir("bug");
+	crash::Config cfg;
+	cfg.dir = dir;
+	cfg.process = "launcher";
+	cfg.endpoint = "https://collector.example";
+	cfg.home = "/home/user";
+	cfg.secrets = {"SECRET_TOKEN_VALUE"};
+	const std::string id = crash::WriteBugReport(cfg, "bug SECRET_TOKEN_VALUE at /home/user/x\x1b");
+	CHECK(!id.empty());
+	TransportLog log;
+	auto transport = [&](const std::string &url, const std::string &, const std::vector<u8> &payload) {
+		log.calls++;
+		log.urls.push_back(url);
+		log.bodies.emplace_back(payload.begin(), payload.end());
+		return crash::UploadReply{true, 201};
+	};
+	auto result = crash::UploadPendingWithTransport(dir, "https://collector.example/", "PSPC/test", {}, {}, transport);
+	CHECK(result.attempted == 1 && result.uploaded == 1 && result.failed == 0);
+	CHECK(log.calls == 1 && log.urls[0] == "https://collector.example/v1/crashes");
+	CHECK(log.bodies.size() == 1 && log.bodies[0].find("\"kind\":\"bug\"") != std::string::npos);
+	CHECK(log.bodies[0].find("\"bug\":{\"description\":\"bug [redacted] at ~/x?\"}") != std::string::npos);
+	CHECK(log.bodies[0].find("SECRET_TOKEN_VALUE") == std::string::npos);
+	CHECK(log.bodies[0].find("/home/user") == std::string::npos);
+	CHECK(!Exists(dir / "reports" / id) && !Exists(dir / "claim" / id));
+	crash::ClearQueue(dir);
+}
+
 TEST(crash_upload_success_posts_payload_and_deletes) {
 	fs::path dir = UploadTempDir("success");
 	const std::string body = "{\"schema\":1,\"crash_id\":\"test-1\"}";

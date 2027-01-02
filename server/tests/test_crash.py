@@ -158,6 +158,159 @@ class ApiTests(unittest.TestCase):
             del r[key]
             self.assertEqual(self.upload(r)[0], 400, key)
 
+    def test_bug_report_accepted_and_metadata(self):
+        report = sample_report(crash_id='bug-1')
+        report['kind'] = 'bug'
+        del report['crash']
+        report['bug'] = {'description': 'The game freezes on the\nsecond mission.'}
+        status, body, _ = self.upload(report)
+        self.assertEqual(status, 201, body)
+        report_id = body['id']
+        with open(os.path.join(self.reports_dir, report_id + '.json'), 'rb') as f:
+            stored = f.read()
+        self.assertEqual(json.loads(stored), report)
+        meta = self.store.get_report(report_id)
+        self.assertEqual(meta['kind'], 'bug')
+        self.assertEqual(meta['platform'], 'linux')
+        self.assertEqual(meta['game_id'], 'NPUG80114')
+        # A bug report may explicitly carry a null crash field and empty stack.
+        with_null = dict(report, crash=None, stack=[])
+        self.assertEqual(self.upload(with_null)[0], 201)
+
+    def test_bug_report_rejections(self):
+        base = sample_report(crash_id='bug-bad')
+        base['kind'] = 'bug'
+        del base['crash']
+        good = dict(base, bug={'description': 'broken'})
+        self.assertEqual(self.upload(good)[0], 201)
+        bad_cases = [
+            base,  # missing bug
+            dict(base, bug={}),  # missing description
+            dict(base, bug={'description': ''}),  # empty
+            dict(base, bug={'description': '  \r\n\t '}),  # whitespace only
+            dict(base, bug={'description': 123}),
+            dict(base, bug={'description': 'hi', 'extra': 1}),
+            dict(good, stack=[{'frame': 0}]),  # call stack not allowed for bug reports
+            dict(good, crash={'message': 'x'}),
+            dict(good, bug='nope'),
+        ]
+        for i, report in enumerate(bad_cases):
+            status, body, _ = self.upload(report)
+            self.assertEqual(status, 400, (i, body))
+        # Crash reports may not carry a bug section.
+        crash = sample_report(crash_id='crash-with-bug')
+        self.assertEqual(self.upload(dict(crash, bug={'description': 'x'}))[0], 400)
+
+    def test_inputs_are_sanitized(self):
+        report = sample_report(crash_id='sanitize-1')
+        report['crash'] = {
+            'signal': 'SIG\x1b[31mSEGV',
+            'signal_number': 11,
+            'message': 'boom \x1b[31mred\x07\x00\u202e spoof\nnext\tline' + 'x' * 6000,
+            'thread_id': 7,
+            'fault_in_guest_memory': False,
+            'registers': {'pc': '0x1\x1b'},
+        }
+        report['build'] = {'version': '0.1.2\x07', 'platform': 'linux'}
+        report['log_tail'] = {'truncated': False, 'lines': ['a\x1b[2J\x00b', 'y' * 5000]}
+        status, body, _ = self.upload(report)
+        self.assertEqual(status, 201, body)
+        stored_path = os.path.join(self.reports_dir, body['id'] + '.json')
+        with open(stored_path, 'rb') as f:
+            raw = f.read()
+        self.assertTrue(raw.isascii())
+        stored = json.loads(raw)
+
+        def walk(value):
+            if isinstance(value, str):
+                return [value]
+            if isinstance(value, list):
+                return sum((walk(v) for v in value), [])
+            if isinstance(value, dict):
+                return sum((walk(v) for v in value.values()), [])
+            return []
+        for text in walk(stored):
+            self.assertNotIn('\x1b', text)
+            self.assertNotIn('\x07', text)
+            self.assertNotIn('\x00', text)
+            self.assertNotIn('\u202e', text)
+        self.assertLessEqual(len(stored['crash']['message']), 4096)
+        self.assertIn('\nnext\tline', stored['crash']['message'])
+        self.assertLessEqual(len(stored['log_tail']['lines'][1]), 2048)
+        self.assertEqual(stored['crash']['registers']['pc'], '0x1 ')
+        meta = self.store.get_report(body['id'])
+        self.assertEqual(meta['app_version'], '0.1.2 ')
+
+        # Bug descriptions are sanitized and capped at 8192 characters.
+        bug = sample_report(crash_id='sanitize-bug')
+        bug['kind'] = 'bug'
+        del bug['crash']
+        bug['bug'] = {'description': '  \x1b[31mbroken\x07 \u202e look\r\nline2' + 'z' * 12000}
+        status, body, _ = self.upload(bug)
+        self.assertEqual(status, 201, body)
+        with open(os.path.join(self.reports_dir, body['id'] + '.json'), 'rb') as f:
+            stored = json.load(f)
+        description = stored['bug']['description']
+        self.assertLessEqual(len(description), 8192)
+        self.assertGreater(len(description), 8000)
+        self.assertTrue(description.startswith('[31mbroken  ? look\nline2z'), description[:40])
+        self.assertNotIn('\x1b', description)
+
+    def test_rejects_malformed_reports(self):
+        report = sample_report(crash_id='malformed')
+        raw = json.dumps(report).encode()
+        # Duplicate keys are rejected so validation cannot be bypassed.
+        dup = raw[:-1] + b', "kind": "fatal"}'
+        status, body, _ = self.call('POST', '/v1/crashes', dup, {'Content-Type': 'application/json'})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body['error'], 'bad_json')
+        # Non-finite numbers are rejected.
+        nan = raw[:-1] + b', "x": NaN}'
+        status, body, _ = self.call('POST', '/v1/crashes', nan, {'Content-Type': 'application/json'})
+        self.assertEqual(status, 400, body)
+        # Deep nesting is handled as a bad request, not a server error.
+        deep = (b'[' * 5000) + (b']' * 5000)
+        status, _, _ = self.call('POST', '/v1/crashes', deep, {'Content-Type': 'application/json'})
+        self.assertEqual(status, 400)
+        # Unknown fields, kinds and malformed field values are rejected.
+        bad_reports = [
+            dict(report, unexpected='x'),
+            dict(report, kind='hack'),
+            dict(report, kind=123),
+            dict(report, process='has space'),
+            dict(report, process=7),
+            dict(report, time_utc='yesterday'),
+            dict(report, build=[]),
+            dict(report, environment='x'),
+            dict(report, crash=[]),
+            dict(report, crash={'message': 12}),
+            dict(report, crash={'registers': {'pc': 1}}),
+            dict(report, stack='x'),
+            dict(report, stack=[{'frame': 0}] * 600),
+            dict(report, modules=[{'name': 'a'}] * 300),
+            dict(report, log_tail={'lines': ['a'] * 600}),
+        ]
+        for i, bad in enumerate(bad_reports):
+            status, body, _ = self.upload(bad)
+            self.assertEqual(status, 400, (i, body))
+
+    def test_rejects_ambiguous_body_framing(self):
+        import http.client
+        host, port = self.server.server_address
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.putrequest('POST', '/v1/crashes')
+            conn.putheader('Content-Type', 'application/json')
+            conn.putheader('Transfer-Encoding', 'chunked')
+            conn.putheader('X-Forwarded-Proto', 'https')
+            conn.endheaders()
+            conn.send(b'2\r\n{}\r\n0\r\n\r\n')
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 400)
+        finally:
+            conn.close()
+
     def test_no_public_retrieval(self):
         report = sample_report(marker='SECRET-REPORT-MARKER-9876')
         status, body, _ = self.upload(report)

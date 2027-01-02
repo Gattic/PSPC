@@ -86,6 +86,13 @@ size_t CaptureCurrentFrames(uintptr_t *frames, size_t maxFrames);
 // Finalization, bounded retention, opt-out cleanup.
 void FinalizePending(const std::filesystem::path &dir, const std::vector<std::string> &extraSecrets = {},
                      const std::string &home = {});
+
+// Writes a finalized bug report into the queue: the same build, environment, runtime,
+// game, guest, module, log and sanitized context as a crash report, with `bug.description`
+// holding the sanitized user text in place of `crash` and `stack`. Uses the live session
+// context when Start() is enabled and otherwise the supplied cfg. Returns the report ID,
+// or "" when the description is empty after sanitization or writing fails.
+std::string WriteBugReport(const Config &cfg, const std::string &description);
 void ClearQueue(const std::filesystem::path &dir);
 void Prune(const std::filesystem::path &dir);
 

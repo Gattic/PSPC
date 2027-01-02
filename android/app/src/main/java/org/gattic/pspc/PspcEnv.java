@@ -223,4 +223,10 @@ final class PspcEnv {
         built = built == null ? "" : built.trim();
         return built.startsWith("https://") && built.length() > 8 ? built : "";
     }
+
+    static String crashEndpointNormalized(Context c) {
+        String endpoint = crashEndpoint(c);
+        while (endpoint.endsWith("/")) endpoint = endpoint.substring(0, endpoint.length() - 1);
+        return endpoint;
+    }
 }

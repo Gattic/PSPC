@@ -52,6 +52,7 @@ constexpr size_t kContextCap = 16 * 1024;
 constexpr size_t kLogCap = 64 * 1024;
 constexpr size_t kMaxReportBytes = 64 * 1024 * 1024;
 constexpr size_t kMaxReports = 20;
+constexpr size_t kMaxBugDescriptionBytes = 8 * 1024;
 
 struct ModuleEntry {
 	char name[160];
@@ -157,6 +158,34 @@ bool IsSha1Module(const std::string &name) {
 	return ext == ".dll" || ext == ".so";
 }
 
+// Length of a valid UTF-8 sequence starting with `lead`, or 0 if `lead` cannot start one.
+size_t Utf8SequenceLength(unsigned char lead) {
+	if (lead < 0x80) return 1;
+	if (lead >= 0xC2 && lead <= 0xDF) return 2;
+	if (lead >= 0xE0 && lead <= 0xEF) return 3;
+	if (lead >= 0xF0 && lead <= 0xF4) return 4;
+	return 0;
+}
+
+// Decodes one UTF-8 sequence at `i`; returns 0 when the bytes are not valid UTF-8.
+size_t DecodeUtf8(const std::string &s, size_t i, uint32_t &codepoint) {
+	const unsigned char lead = (unsigned char)s[i];
+	const size_t len = Utf8SequenceLength(lead);
+	if (len == 0 || i + len > s.size()) return 0;
+	uint32_t cp = len == 1 ? lead : (uint32_t)(lead & (0xFF >> (len + 1)));
+	for (size_t k = 1; k < len; k++) {
+		const unsigned char c = (unsigned char)s[i + k];
+		if ((c & 0xC0) != 0x80) return 0;
+		cp = (cp << 6) | (c & 0x3F);
+	}
+	// Reject overlong encodings, surrogates and out-of-range code points.
+	if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000)) return 0;
+	if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
+	if (cp > 0x10FFFF) return 0;
+	codepoint = cp;
+	return len;
+}
+
 std::string Sanitize(const std::string &input, const std::vector<std::string> &secrets, const std::string &home,
                      size_t maxLength) {
 	std::string out = input;
@@ -175,12 +204,54 @@ std::string Sanitize(const std::string &input, const std::vector<std::string> &s
 			pos += 10;
 		}
 	}
-	for (char &c : out) {
-		const unsigned char u = (unsigned char)c;
-		if ((u < 0x20 && c != '\n' && c != '\t') || u == 0x7f) c = '?';
+	// Keep valid UTF-8, escape control characters and replace invalid bytes so every
+	// report field is safe to embed in JSON and to display in a terminal or admin UI.
+	std::string clean;
+	clean.reserve(out.size());
+	size_t i = 0;
+	while (i < out.size()) {
+		const unsigned char c = (unsigned char)out[i];
+		if (c < 0x80) {
+			if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) clean.push_back('?');
+			else clean.push_back((char)c);
+			i += 1;
+			continue;
+		}
+		uint32_t cp = 0;
+		const size_t len = DecodeUtf8(out, i, cp);
+		if (len == 0) {
+			clean.push_back('?');
+			i += 1;
+			continue;
+		}
+		if (cp >= 0x80 && cp <= 0x9F) {
+			clean.push_back('?');
+		} else {
+			clean.append(out, i, len);
+		}
+		i += len;
 	}
-	if (out.size() > maxLength) out.resize(maxLength);
-	return out;
+	if (clean.size() > maxLength) {
+		// Never split a UTF-8 sequence when truncating.
+		size_t cut = maxLength;
+		while (cut > 0 && ((unsigned char)clean[cut] & 0xC0) == 0x80) cut--;
+		clean.resize(cut);
+	}
+	return clean;
+}
+
+std::string QuotedField(const std::string &value, size_t maxLength = 512) {
+	return json::Quote(Sanitize(value, {}, "", maxLength));
+}
+
+bool ValidReportId(const std::string &id) {
+	if (id.empty() || id.size() > 64 || id == "." || id == "..") return false;
+	for (char c : id) {
+		const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
+		                c == '_' || c == '-';
+		if (!ok) return false;
+	}
+	return true;
 }
 
 std::string FormatUtc(long long value) {
@@ -259,7 +330,7 @@ std::string ReadCpuModel() {
 #endif
 }
 
-void CollectOsEnv() {
+OsEnv CollectOsEnvValue() {
 	OsEnv env;
 #ifdef _WIN32
 	OSVERSIONINFOEXW vi{};
@@ -311,51 +382,59 @@ void CollectOsEnv() {
 	env.cpuModel = ReadCpuModel();
 	if (env.cpuModel.empty()) env.cpuModel = un.machine;
 #endif
-	g_os = std::move(env);
+	return env;
+}
+
+void CollectOsEnv() { g_os = CollectOsEnvValue(); }
+
+std::string BuildContextJson(const Config &cfg, const OsEnv &os, const RendererState &renderer, const HostState &host,
+                             const GameState &game, const std::string &endpoint) {
+	std::string s;
+	auto add = [&](const std::string &chunk) { s += chunk; };
+	auto q = [](const std::string &value) { return QuotedField(value); };
+	add("\"build\":{");
+	add("\"version\":" + q(PSPC_VERSION));
+	add(",\"build_id\":" + q(PSPC_BUILD_ID));
+	add(",\"platform\":" + q(PlatformName()));
+	add(",\"abi\":" + q(PlatformAbi()));
+#ifdef PSPC_SEM_VERSION
+	char sem[32];
+	std::snprintf(sem, sizeof(sem), "0x%08x", (unsigned)PSPC_SEM_VERSION);
+	add(",\"sem_version\":" + q(sem));
+#endif
+	add("},");
+	add("\"environment\":{");
+	add("\"os\":{\"name\":" + q(os.osName) + ",\"version\":" + q(os.osVersion) +
+	    ",\"kernel\":" + q(os.kernel) + "},");
+	add("\"cpu\":{\"model\":" + q(os.cpuModel) + ",\"logical_cores\":" +
+	    std::to_string(os.logicalCores) + ",\"physical_cores\":" + std::to_string(os.physicalCores) + "},");
+	add("\"memory_mb\":" + std::to_string(os.memoryMb) + ",");
+	add("\"gpu\":{\"setting\":" + q(renderer.setting) + ",\"backend\":" +
+	    q(renderer.backend) + ",\"vendor\":" + q(renderer.vendor) +
+	    ",\"renderer\":" + q(renderer.renderer) + ",\"version\":" +
+	    q(renderer.version) + ",\"driver\":" + q(renderer.driver) + "},");
+	add("\"sdl\":{\"version\":" + q(host.sdlVersion) + ",\"video_driver\":" +
+	    q(host.videoDriver) + ",\"audio_driver\":" + q(host.audioDriver) + "}");
+	add("},");
+	add("\"runtime\":{");
+	add("\"firmware\":" + q(cfg.firmware) + ",\"aot\":" + (cfg.aot ? "true" : "false"));
+	add(",\"plugins\":" + std::string(cfg.plugins ? "true" : "false"));
+	add(",\"render_scale\":" + std::to_string(cfg.renderScale));
+	add(",\"texture_filter\":" + q(cfg.textureFilter));
+	add(",\"texture_upscale\":" + std::to_string(cfg.textureUpscale));
+	add(",\"window_scale\":" + std::to_string(cfg.windowScale));
+	add(",\"fullscreen\":" + std::string(cfg.fullscreen ? "true" : "false"));
+	add(",\"vsync\":" + std::string(cfg.vsync ? "true" : "false"));
+	add("},");
+	add("\"game\":{\"id\":" + q(game.id) + ",\"title\":" + q(game.title) +
+	    ",\"boot_mode\":" + q(game.bootMode) + "},");
+	add("\"upload\":{\"endpoint\":" + (endpoint.empty() ? std::string("null") : q(endpoint)) + "}");
+	return s;
 }
 
 void PublishContext() {
 	std::lock_guard<std::mutex> lock(g_ctx.mutex);
-	std::string s;
-	auto add = [&](const std::string &chunk) { s += chunk; };
-	add("\"build\":{");
-	add("\"version\":" + json::Quote(PSPC_VERSION));
-	add(",\"build_id\":" + json::Quote(PSPC_BUILD_ID));
-	add(",\"platform\":" + json::Quote(PlatformName()));
-	add(",\"abi\":" + json::Quote(PlatformAbi()));
-#ifdef PSPC_SEM_VERSION
-	char sem[32];
-	std::snprintf(sem, sizeof(sem), "0x%08x", (unsigned)PSPC_SEM_VERSION);
-	add(",\"sem_version\":" + json::Quote(sem));
-#endif
-	add("},");
-	add("\"environment\":{");
-	add("\"os\":{\"name\":" + json::Quote(g_os.osName) + ",\"version\":" + json::Quote(g_os.osVersion) +
-	    ",\"kernel\":" + json::Quote(g_os.kernel) + "},");
-	add("\"cpu\":{\"model\":" + json::Quote(g_os.cpuModel) + ",\"logical_cores\":" +
-	    std::to_string(g_os.logicalCores) + ",\"physical_cores\":" + std::to_string(g_os.physicalCores) + "},");
-	add("\"memory_mb\":" + std::to_string(g_os.memoryMb) + ",");
-	add("\"gpu\":{\"setting\":" + json::Quote(g_ctx.renderer.setting) + ",\"backend\":" +
-	    json::Quote(g_ctx.renderer.backend) + ",\"vendor\":" + json::Quote(g_ctx.renderer.vendor) +
-	    ",\"renderer\":" + json::Quote(g_ctx.renderer.renderer) + ",\"version\":" +
-	    json::Quote(g_ctx.renderer.version) + ",\"driver\":" + json::Quote(g_ctx.renderer.driver) + "},");
-	add("\"sdl\":{\"version\":" + json::Quote(g_ctx.host.sdlVersion) + ",\"video_driver\":" +
-	    json::Quote(g_ctx.host.videoDriver) + ",\"audio_driver\":" + json::Quote(g_ctx.host.audioDriver) + "}");
-	add("},");
-	add("\"runtime\":{");
-	add("\"firmware\":" + json::Quote(g_cfg.firmware) + ",\"aot\":" + (g_cfg.aot ? "true" : "false"));
-	add(",\"plugins\":" + std::string(g_cfg.plugins ? "true" : "false"));
-	add(",\"render_scale\":" + std::to_string(g_cfg.renderScale));
-	add(",\"texture_filter\":" + json::Quote(g_cfg.textureFilter));
-	add(",\"texture_upscale\":" + std::to_string(g_cfg.textureUpscale));
-	add(",\"window_scale\":" + std::to_string(g_cfg.windowScale));
-	add(",\"fullscreen\":" + std::string(g_cfg.fullscreen ? "true" : "false"));
-	add(",\"vsync\":" + std::string(g_cfg.vsync ? "true" : "false"));
-	add("},");
-	add("\"game\":{\"id\":" + json::Quote(g_ctx.game.id) + ",\"title\":" + json::Quote(g_ctx.game.title) +
-	    ",\"boot_mode\":" + json::Quote(g_ctx.game.bootMode) + "},");
-	add("\"upload\":{\"endpoint\":" +
-	    (g_ctx.endpoint.empty() ? std::string("null") : json::Quote(g_ctx.endpoint)) + "}");
+	std::string s = BuildContextJson(g_cfg, g_os, g_ctx.renderer, g_ctx.host, g_ctx.game, g_ctx.endpoint);
 	if (s.size() >= kContextCap) s.resize(kContextCap - 1);
 	memcpy(g_contextBuf, s.data(), s.size());
 	g_contextBuf[s.size()] = '\0';
@@ -984,57 +1063,66 @@ std::string BuildReportJson(const RawRecord &r, const std::vector<std::string> &
 	out.reserve(ctx.size() + 8192);
 	out += "{";
 	out += "\"schema\":1";
-	out += ",\"crash_id\":" + json::Quote(r.id);
-	out += ",\"kind\":" + json::Quote(r.kind);
-	out += ",\"process\":" + json::Quote(r.process);
+	out += ",\"crash_id\":" + QuotedField(r.id, 64);
+	out += ",\"kind\":" + QuotedField(r.kind, 32);
+	out += ",\"process\":" + QuotedField(r.process, 64);
 	out += ",\"time_utc\":" + json::Quote(FormatUtc(r.timeUnix));
 	out += "," + ctx;
-	out += ",\"crash\":{";
-	if (r.kind == "fatal") {
-		out += "\"signal\":null,\"signal_number\":null";
+	out += ",";
+	if (r.kind == "bug") {
+		// Bug reports keep the same context as a crash report, replacing the crash
+		// details and call stack with the user's description.
+		out += "\"bug\":{\"description\":" + json::Quote(Trim(msg)) + "},";
 	} else {
-		if (r.signalName.empty()) out += "\"signal\":null";
-		else out += "\"signal\":" + json::Quote(r.signalName);
-		out += ",\"signal_number\":" + std::to_string(r.signalNumber);
-	}
-	if (r.exceptionCode != 0) out += ",\"exception_code\":" + json::Quote(Hex0x(r.exceptionCode));
-	else out += ",\"exception_code\":null";
-	out += ",\"fault_address\":" + json::Quote(Hex0x(r.fault));
-	out += ",\"fault_in_guest_memory\":" + std::string(r.faultGuest ? "true" : "false");
-	if (msg.empty()) out += ",\"message\":null";
-	else out += ",\"message\":" + json::Quote(msg);
-	out += ",\"thread_id\":" + std::to_string(r.threadId);
-	out += ",\"registers\":{";
-	for (size_t i = 0; i < r.registers.size(); i++) {
-		if (i) out += ",";
-		out += json::Quote(r.registers[i].first) + ":" + json::Quote(r.registers[i].second);
-	}
-	out += "}},";
-	out += "\"stack\":[";
-	for (size_t i = 0; i < r.frames.size(); i++) {
-		if (i) out += ",";
-		const RawFrame &f = r.frames[i];
-		out += "{\"frame\":" + std::to_string(i);
-		out += ",\"module\":" + json::Quote(f.module);
-		out += ",\"module_offset\":" + json::Quote(f.offsetHex);
-		out += ",\"symbol\":null,\"file\":null,\"line\":null";
-		if (IsSha1Module(f.module)) {
-			out += ",\"guest_module\":" + json::Quote(f.module.substr(0, 40)) + ",\"guest_function\":null,\"guest_offset\":null";
+		out += "\"crash\":{";
+		if (r.kind == "fatal") {
+			out += "\"signal\":null,\"signal_number\":null";
 		} else {
-			out += ",\"guest_module\":null,\"guest_function\":null,\"guest_offset\":null";
+			if (r.signalName.empty()) out += "\"signal\":null";
+			else out += "\"signal\":" + QuotedField(r.signalName, 32);
+			out += ",\"signal_number\":" + std::to_string(r.signalNumber);
 		}
-		out += "}";
+		if (r.exceptionCode != 0) out += ",\"exception_code\":" + json::Quote(Hex0x(r.exceptionCode));
+		else out += ",\"exception_code\":null";
+		out += ",\"fault_address\":" + json::Quote(Hex0x(r.fault));
+		out += ",\"fault_in_guest_memory\":" + std::string(r.faultGuest ? "true" : "false");
+		if (msg.empty()) out += ",\"message\":null";
+		else out += ",\"message\":" + json::Quote(msg);
+		out += ",\"thread_id\":" + std::to_string(r.threadId);
+		out += ",\"registers\":{";
+		for (size_t i = 0; i < r.registers.size(); i++) {
+			if (i) out += ",";
+			out += QuotedField(r.registers[i].first, 32) + ":" + QuotedField(r.registers[i].second, 64);
+		}
+		out += "}},";
+		out += "\"stack\":[";
+		for (size_t i = 0; i < r.frames.size(); i++) {
+			if (i) out += ",";
+			const RawFrame &f = r.frames[i];
+			out += "{\"frame\":" + std::to_string(i);
+			out += ",\"module\":" + QuotedField(f.module, 160);
+			out += ",\"module_offset\":" + QuotedField(f.offsetHex, 32);
+			out += ",\"symbol\":null,\"file\":null,\"line\":null";
+			if (IsSha1Module(f.module)) {
+				out += ",\"guest_module\":" + QuotedField(f.module.substr(0, 40), 40) +
+				       ",\"guest_function\":null,\"guest_offset\":null";
+			} else {
+				out += ",\"guest_module\":null,\"guest_function\":null,\"guest_offset\":null";
+			}
+			out += "}";
+		}
+		out += "],";
 	}
-	out += "],\"guest\":{";
+	out += "\"guest\":{";
 	if (r.hasGuest) {
 		out += "\"approximate\":true,\"vblank\":" + std::to_string(r.guestVblank);
 		out += ",\"uptime_ms\":" + std::to_string(r.guestUptime);
-		out += ",\"thread\":{\"name\":" + json::Quote(r.guestName);
+		out += ",\"thread\":{\"name\":" + QuotedField(r.guestName, 64);
 		out += ",\"uid\":" + json::Quote(Hex0x(r.guestUid));
 		out += ",\"pc\":" + json::Quote(Hex0x(r.guestPc));
 		out += ",\"ra\":" + json::Quote(Hex0x(r.guestRa));
 		out += ",\"sp\":" + json::Quote(Hex0x(r.guestSp)) + "}";
-		out += ",\"threads\":[{\"name\":" + json::Quote(r.guestName) + ",\"uid\":" + json::Quote(Hex0x(r.guestUid)) +
+		out += ",\"threads\":[{\"name\":" + QuotedField(r.guestName, 64) + ",\"uid\":" + json::Quote(Hex0x(r.guestUid)) +
 		       ",\"pc\":" + json::Quote(Hex0x(r.guestPc)) + "}]";
 	} else {
 		out += "\"approximate\":true,\"thread\":null,\"threads\":[]";
@@ -1043,10 +1131,10 @@ std::string BuildReportJson(const RawRecord &r, const std::vector<std::string> &
 	for (size_t i = 0; i < r.modules.size(); i++) {
 		if (i) out += ",";
 		const RawModule &m = r.modules[i];
-		out += "{\"name\":" + json::Quote(m.name);
-		out += ",\"role\":" + json::Quote(ModuleJsonRole(m.name));
-		out += ",\"build_id\":" + json::Quote(m.buildId);
-		out += ",\"base\":" + json::Quote(m.baseHex);
+		out += "{\"name\":" + QuotedField(m.name, 160);
+		out += ",\"role\":" + QuotedField(ModuleJsonRole(m.name), 8);
+		out += ",\"build_id\":" + QuotedField(m.buildId, 80);
+		out += ",\"base\":" + QuotedField(m.baseHex, 32);
 		out += ",\"size\":" + std::to_string(ParseHexOrDec(m.sizeHex));
 		out += "}";
 	}
@@ -1107,6 +1195,7 @@ std::string BuildStackText(const RawRecord &r, const std::vector<std::string> &s
 
 bool WriteReportDir(const std::filesystem::path &dir, const std::string &id, const std::string &report,
                     const std::string &stack) {
+	if (!ValidReportId(id)) return false;
 	std::error_code ec;
 	const std::filesystem::path reports = dir / "reports";
 	std::filesystem::create_directories(reports, ec);
@@ -1117,7 +1206,7 @@ bool WriteReportDir(const std::filesystem::path &dir, const std::string &id, con
 		std::filesystem::remove_all(temp, ec);
 		return false;
 	}
-	WriteTextFile(temp / "stack.txt", stack);
+	if (!stack.empty()) WriteTextFile(temp / "stack.txt", stack);
 	const std::filesystem::path finalDir = reports / id;
 	std::filesystem::remove_all(finalDir, ec);
 	std::filesystem::rename(temp, finalDir, ec);
@@ -1169,6 +1258,128 @@ void FinalizePending(const std::filesystem::path &dir, const std::vector<std::st
 			std::filesystem::remove(rawPath, ec);
 		}
 	}
+}
+
+namespace {
+
+std::string NormalizeBugDescription(const std::string &description, const std::vector<std::string> &secrets,
+                                    const std::string &home) {
+	std::string text;
+	text.reserve(description.size());
+	for (size_t i = 0; i < description.size(); i++) {
+		const char c = description[i];
+		if (c == '\r') {
+			// Normalize CRLF and lone CR so pasted text keeps its line breaks.
+			if (i + 1 < description.size() && description[i + 1] == '\n') continue;
+			text.push_back('\n');
+		} else {
+			text.push_back(c);
+		}
+	}
+	return Trim(Sanitize(text, secrets, home, kMaxBugDescriptionBytes));
+}
+
+std::string NewBugReportId() {
+	const time_t now = time(nullptr);
+	tm tmv{};
+#ifdef _WIN32
+	gmtime_s(&tmv, &now);
+	const long pid = (long)GetCurrentProcessId();
+#else
+	gmtime_r(&now, &tmv);
+	const long pid = (long)getpid();
+#endif
+	char stamp[32];
+	strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &tmv);
+	const unsigned seq = g_counter.fetch_add(1, std::memory_order_relaxed);
+	char id[96];
+	snprintf(id, sizeof(id), "%s-%ld-%u", stamp, pid, seq);
+	return id;
+}
+
+} // namespace
+
+std::string WriteBugReport(const Config &cfg, const std::string &description) {
+	const bool active = Enabled();
+	Config effective = cfg;
+	std::vector<std::string> secrets;
+	std::string home;
+	{
+		std::lock_guard<std::mutex> lock(g_stateMutex);
+		if (active) {
+			secrets = g_secrets;
+			home = g_home;
+			effective.process = g_process;
+			if (effective.dir.empty()) effective.dir = g_dir;
+		}
+	}
+	for (const std::string &s : cfg.secrets) secrets.push_back(s);
+	if (home.empty()) home = cfg.home;
+	if (home.empty()) {
+		const char *h = std::getenv("HOME");
+		if (!h || !*h) h = std::getenv("USERPROFILE");
+		if (h) home = h;
+	}
+	const std::string text = NormalizeBugDescription(description, secrets, home);
+	if (text.empty()) return "";
+	if (effective.dir.empty()) effective.dir = DefaultDir();
+	std::error_code ec;
+	std::filesystem::create_directories(effective.dir, ec);
+
+	RawRecord r;
+	r.id = NewBugReportId();
+	r.kind = "bug";
+	r.process = effective.process.empty() ? "runtime" : effective.process;
+	r.timeUnix = (long long)time(nullptr);
+#ifdef _WIN32
+	r.threadId = (long)GetCurrentThreadId();
+#else
+	r.threadId = (long)getpid();
+#endif
+	r.message = text;
+	if (active) {
+		const size_t len = std::min(g_contextLen.load(std::memory_order_acquire), kContextCap);
+		r.context.assign(g_contextBuf, len);
+	} else {
+		RendererState renderer;
+		HostState host;
+		GameState game;
+		{
+			std::lock_guard<std::mutex> lock(g_ctx.mutex);
+			renderer = g_ctx.renderer;
+			host = g_ctx.host;
+			game = g_ctx.game;
+		}
+		r.context = BuildContextJson(effective, CollectOsEnvValue(), renderer, host, game,
+		                             ResolveEndpoint(effective.endpoint));
+	}
+	{
+		std::lock_guard<std::mutex> lock(g_moduleMutex);
+		const size_t count = std::min(g_moduleCount.load(std::memory_order_acquire), kMaxModules);
+		for (size_t i = 0; i < count; i++) {
+			r.modules.push_back({g_modules[i].name, Hex0x(g_modules[i].base), Hex0x(g_modules[i].size),
+			                     g_modules[i].buildId});
+		}
+	}
+	if (g_guestValid.load(std::memory_order_acquire) && g_guest.valid) {
+		r.hasGuest = true;
+		r.guestName = g_guest.name;
+		r.guestUid = g_guest.uid;
+		r.guestPc = g_guest.pc;
+		r.guestRa = g_guest.ra;
+		r.guestSp = g_guest.sp;
+		r.guestVblank = g_guest.vblank;
+		r.guestUptime = g_guest.uptimeMs;
+	}
+	{
+		std::vector<char> logBuf(kLogCap);
+		const size_t n = logging::CopyRingTail(logBuf.data(), logBuf.size());
+		if (n) r.log.assign(logBuf.data(), n);
+	}
+	const std::string report = BuildReportJson(r, secrets, home);
+	if (!WriteReportDir(effective.dir, r.id, report, "")) return "";
+	Prune(effective.dir);
+	return r.id;
 }
 
 void Prune(const std::filesystem::path &dir) {

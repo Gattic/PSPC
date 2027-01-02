@@ -5,6 +5,12 @@ stack, what the runtime and guest were doing, OS/graphics/hardware details and r
 messages) and uploads it to the configured PSPC crash collector. Reporting is **off by
 default** and nothing is captured while it is off.
 
+When reporting is enabled, users can also submit a **bug report** from the launchers
+(desktop **Report a bug** action, Android Settings → **Report a bug…**). A bug report
+contains the same environment, settings, game, guest, module and recent-log information
+as a crash report, with the user-entered description in place of the crash details and
+call stack. Submitting a bug report requires the reporting setting to be on.
+
 This document is the user and operator guide. The design record is
 [crash-reporting-plan.md](crash-reporting-plan.md); the collector service lives in
 [`server/pspc_crash`](../server/README.md#crash-collector).
@@ -75,7 +81,13 @@ A report can contain:
 It does **not** collect game files, saves, screenshots, input recordings, passwords or
 the full `pspc.ini`. Report strings are redacted before finalization: the user's home
 directory prefix becomes `~`, configured secrets (such as `np_token`) become
-`[redacted]`, control characters are escaped, and long fields/log lines are truncated.
+`[redacted]`, control characters are escaped, long fields/log lines are truncated.
+
+A **bug report** adds one field: `bug.description`, the user-entered text describing the
+bug. On the client it is trimmed, its line endings are normalized, home paths and
+configured secrets are redacted, control characters are replaced, invalid UTF-8 is
+replaced and the text is capped at 8192 bytes. It replaces `crash` and `stack`.
+The collector applies its own sanitization independently (see below).
 
 ## Local storage and retention
 
@@ -107,9 +119,11 @@ contents.
 ## Report format (schema 1)
 
 `report.json` is a JSON object. Required top-level fields are `schema` (`1`), `crash_id`
-(matching `[A-Za-z0-9._-]{1,64}`), `kind`, `process`, `time_utc`, `build` and `crash`.
-PSPC also writes `environment`, `runtime`, `game`, `upload`, `stack`, `guest`,
-`modules` and `log_tail`. Example (abridged):
+(matching `[A-Za-z0-9._-]{1,64}`), `kind`, `process`, `time_utc`, `build` and either
+`crash` (crash reports) or `bug` (bug reports). PSPC also writes `environment`, `runtime`,
+`game`, `upload`, `stack`, `guest`, `modules` and `log_tail` for crash reports; bug reports
+keep those sections except `crash` and `stack`, which are replaced by
+`bug: {"description": "..."}`. Example (abridged):
 
 ```json
 {
@@ -132,7 +146,9 @@ PSPC also writes `environment`, `runtime`, `game`, `upload`, `stack`, `guest`,
 }
 ```
 
-`kind` is `signal`, `exception`, `fatal` or `java_exception` (Android Java process).
+`kind` is `signal`, `exception`, `fatal`, `java_exception` (Android Java process) or
+`bug` (user-submitted bug report). Bug reports contain `bug.description` and must not
+contain `crash` details or a non-empty `stack`.
 Guest/AOT frames use the 40-hex-character guest module SHA-1 as their module name so
 symbolization can map them back to the AOT module and function. Windows exception reports
 include the exception code and register state; Android native reports use the same POSIX
@@ -166,6 +182,15 @@ The production collector endpoint is `https://pspc.online/v1/crashes`, hosted by
 submissions per address per hour), stores reports under server-generated IDs with SQLite
 metadata, and exposes no public listing/download route. Plain HTTP is refused with 403.
 
+Before storing, the collector parses the body strictly and sanitizes every input
+(`server/pspc_crash/sanitize.py`): duplicate JSON keys, non-finite numbers, excessive
+nesting and unknown top-level fields are rejected; `kind` must be a known value; known
+fields are type- and bound-checked (frames, modules, log lines, registers, string
+lengths); control/format characters (ANSI escapes, NUL, bidi overrides) are replaced in
+all strings; bug descriptions must be non-empty and are capped at 8192 characters; and the
+stored JSON is the sanitized form (ASCII-escaped) whenever anything needed changing.
+Ambiguous body framing (`Transfer-Encoding`, conflicting `Content-Length`) is rejected.
+
 A self-hosted copy of the collector lives in `server/pspc_crash/` (standard library only,
 Python 3.9+) and uses the same HTTPS-only rules:
 
@@ -177,6 +202,8 @@ python -m pspc_crash --db crashes.sqlite --reports-dir reports serve --listen 0.
 
 Administration (`list`, `show`, `delete`) is local CLI only. See
 [`server/README.md`](../server/README.md) for details.
+Bug reports use the same endpoint and queue as crash reports and are uploaded the same
+way; the local queue holds `report.json` for both kinds.
 
 ## Build metadata and symbolization
 
@@ -197,12 +224,14 @@ Administration (`list`, `show`, `delete`) is local CLI only. See
 Relevant checks:
 
 - `tests/unit/test_crash_report.cpp`: raw capture, finalization, schema, redaction,
-  retention/pruning and a child-process signal crash finalized on the next start.
+  retention/pruning, sanitized bug report generation and a child-process signal crash finalized on the next start.
 - `tests/unit/test_crash_upload.cpp`: payload/claim flow, 2xx delete, 4xx drop, 429 retry
-  and attempt cap, unreachable endpoint, size/attempt limits, live-claim protection.
+  and attempt cap, unreachable endpoint, size/attempt limits, live-claim protection and
+  uploading a queued bug report.
 - `tests/unit/test_settings.cpp`: `crash_reports`, `crash_reports_asked` and
   `crash_server` validation.
-- `server/tests/test_crash.py`: collector validation, size/rate limits, storage, admin
-  CLI and TLS/proxy options.
+- `server/tests/test_crash.py`: collector validation and sanitization (bug reports,
+  control-character stripping, duplicate-key/non-finite rejection, field bounds), size/rate
+  limits, storage, admin CLI and TLS/proxy options.
 - Runtime crash tests and the Android crash uploader path are exercised with isolated
   XDG/app data directories as described in the plan's verification section.
