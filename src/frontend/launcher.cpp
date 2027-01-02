@@ -85,7 +85,9 @@ enum : int {
 	ID_SHOW_FILE,
 	ID_ONLINE,
 	ID_CHOOSE_GAMES,
+	ID_REPORT_BUG,
 	ID_TIMER_JOBS = 300,
+	IDC_BUG_TEXT = 400,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -127,6 +129,14 @@ std::wstring Widen(const std::string &s) {
 	std::wstring w(n, L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
 	return w;
+}
+
+std::string Narrow(const std::wstring &w) {
+	if (w.empty()) return "";
+	int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+	std::string s(n, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+	return s;
 }
 
 using frontend::IsDisc;
@@ -296,6 +306,7 @@ void UpdateUi();
 void Populate(const fs::path &keep);
 void Rescan();
 void ReloadSettings();
+void ReportBug(HWND owner);
 
 // ---- actions
 
@@ -1313,6 +1324,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		g_nav.push_back(MakeButton(hwnd, ID_FIRMWARE, L"Firmware Manager", ui::Look::Nav, ui::kIconBuild, L"Build, switch, delete"));
 		g_nav.push_back(MakeButton(hwnd, ID_PLUGINS, L"Plugins", ui::Look::Nav, ui::kIconPlugins, L"M33 plugins"));
 		g_nav.push_back(MakeButton(hwnd, ID_SETTINGS, L"Settings", ui::Look::Nav, ui::kIconSettings, L"Video, audio, controls"));
+		g_nav.push_back(MakeButton(hwnd, ID_REPORT_BUG, L"Report a bug", ui::Look::Nav, ui::kIconInfo, L"Send a bug report"));
 		g_nav.push_back(MakeButton(hwnd, ID_ONLINE, L"Online", ui::Look::Nav, ui::kIconGlobe, L"Servers and sign-in"));
 		g_account = MakeButton(hwnd, ID_NETWORK, L"Network", ui::Look::Nav, ui::kIconPerson, L"");
 		g_refreshButton = MakeButton(hwnd, ID_REFRESH, L"Refresh", ui::Look::Icon, ui::kIconRefresh);
@@ -1447,6 +1459,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		case ID_REFRESH: Rescan(); break;
 		case ID_OPEN_FOLDER: ShellExecuteW(nullptr, L"open", g_gamesDir.wstring().c_str(), nullptr, nullptr, SW_SHOW); break;
 		case ID_SETTINGS: OpenSettings(); break;
+		case ID_REPORT_BUG: ReportBug(hwnd); break;
 		case ID_PLUGINS: OpenPlugins(); break;
 		case ID_NETWORK: OpenNetwork(); break;
 		case ID_BOOT_XMB: BootXmb(); break;
@@ -1637,22 +1650,88 @@ void MaybePromptCrashReporting(HWND owner) {
 	}
 }
 
+crash::Config LauncherCrashConfig() {
+	crash::Config cfg;
+	cfg.enabled = true;
+	cfg.dir = crash::DefaultDir();
+	cfg.process = "launcher";
+	cfg.endpoint = g_settings.crashServer;
+	cfg.firmware = g_settings.firmware;
+	cfg.aot = g_settings.aot;
+	cfg.renderScale = g_settings.renderScale;
+	cfg.textureFilter = g_settings.textureFilter;
+	cfg.textureUpscale = g_settings.textureUpscale;
+	cfg.windowScale = g_settings.scale;
+	cfg.fullscreen = g_settings.fullscreen;
+	cfg.vsync = g_settings.vsync;
+	if (!g_settings.npToken.empty()) cfg.secrets.push_back(g_settings.npToken);
+	return cfg;
+}
+
+INT_PTR CALLBACK BugReportProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+	case WM_INITDIALOG: {
+		dlgutil::Control(dlg, L"STATIC",
+		                 L"Describe the bug and what you expected to happen. Your description is sent with the same "
+		                 L"information as a crash report (environment, settings, recent logs and loaded modules), "
+		                 L"without the call stack. Do not include passwords or personal information.",
+		                 SS_LEFT, 12, 10, 396, 46, -1);
+		dlgutil::Control(dlg, L"EDIT", L"",
+		                 ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP, 12, 60, 396, 170,
+		                 IDC_BUG_TEXT);
+		dlgutil::Control(dlg, L"BUTTON", L"Send", BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 296, 240, 54, 16, IDOK);
+		dlgutil::Control(dlg, L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 354, 240, 54, 16, IDCANCEL);
+		ui::ThemeDialog(dlg);
+		SetFocus(GetDlgItem(dlg, IDC_BUG_TEXT));
+		return TRUE;
+	}
+	case WM_CLOSE: EndDialog(dlg, IDCANCEL); return TRUE;
+	case WM_COMMAND:
+		if (LOWORD(wp) == IDCANCEL) {
+			EndDialog(dlg, IDCANCEL);
+			return TRUE;
+		}
+		if (LOWORD(wp) == IDOK) {
+			HWND edit = GetDlgItem(dlg, IDC_BUG_TEXT);
+			int len = GetWindowTextLengthW(edit);
+			std::wstring text((size_t)std::max(0, len) + 1, L'\0');
+			if (len > 0) GetWindowTextW(edit, text.data(), len + 1);
+			text.resize((size_t)std::max(0, len));
+			crash::Config cfg = LauncherCrashConfig();
+			const std::string id = crash::WriteBugReport(cfg, Narrow(text));
+			if (id.empty()) {
+				MessageBoxW(dlg, L"Enter a description of the bug.", L"PSPC", MB_ICONINFORMATION);
+				return TRUE;
+			}
+			const std::string endpoint = crash::ResolveEndpoint(g_settings.crashServer);
+			if (!endpoint.empty()) {
+				crash::UploadPendingAsync(crash::DefaultDir(), endpoint, std::string("PSPC/") + PSPC_VERSION, cfg.secrets,
+				                          cfg.home);
+			}
+			MessageBoxW(dlg,
+			            endpoint.empty() ? L"Bug report saved on this device."
+			                             : L"Bug report queued for the PSPC collector.",
+			            L"PSPC", MB_ICONINFORMATION);
+			EndDialog(dlg, IDOK);
+			return TRUE;
+		}
+		break;
+	}
+	return FALSE;
+}
+
+void ReportBug(HWND owner) {
+	if (!g_settings.crashReports) {
+		MessageBoxW(owner, L"Turn on Send crash reports in Settings to send a bug report.", L"PSPC", MB_ICONINFORMATION);
+		return;
+	}
+	std::vector<WORD> tmpl = dlgutil::Template(L"Report a Bug", 420, 276);
+	DialogBoxIndirectParamW(GetModuleHandleW(nullptr), (LPCDLGTEMPLATEW)tmpl.data(), owner, BugReportProc, 0);
+}
+
 void SyncLauncherCrash() {
 	if (g_settings.crashReports) {
-		crash::Config cfg;
-		cfg.enabled = true;
-		cfg.dir = crash::DefaultDir();
-		cfg.process = "launcher";
-		cfg.endpoint = g_settings.crashServer;
-		cfg.firmware = g_settings.firmware;
-		cfg.aot = g_settings.aot;
-		cfg.renderScale = g_settings.renderScale;
-		cfg.textureFilter = g_settings.textureFilter;
-		cfg.textureUpscale = g_settings.textureUpscale;
-		cfg.windowScale = g_settings.scale;
-		cfg.fullscreen = g_settings.fullscreen;
-		cfg.vsync = g_settings.vsync;
-		if (!g_settings.npToken.empty()) cfg.secrets.push_back(g_settings.npToken);
+		crash::Config cfg = LauncherCrashConfig();
 		crash::Start(cfg);
 		g_launcherCrashStarted = true;
 		if (!g_launcherUploadStarted) {

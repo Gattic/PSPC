@@ -16,6 +16,7 @@
 
 #include "common/crash.h"
 #include "common/fileutil.h"
+#include "common/json.h"
 #include "common/log.h"
 #include "testing.h"
 
@@ -199,6 +200,72 @@ TEST(crash_restart_clears_previous_session_state) {
 		CHECK(json.find("OldGPU") == std::string::npos);
 		CHECK(json.find("\"approximate\":true") != std::string::npos);
 	}
+	crash::ClearQueue(dir);
+}
+
+TEST(crash_bug_report_uses_sanitized_description_and_same_context) {
+	fs::path dir = CrashTempDir("bugreport");
+	crash::Config cfg = BaseConfig(dir, "launcher");
+	crash::Start(cfg);
+	crash::SetRendererInfo("opengl", "opengl", "Mesa", "llvmpipe", "4.5", "24.0");
+	crash::SetHostInfo("2.30.0", "x11", "pulseaudio");
+	crash::SetGameInfo("ULUS10041", "Test Game", "game");
+	crash::SetGuestSnapshot("MainThread", 0x1000, 0x08804000, 0x08804100, 0x09fff000, 1234, 5678);
+	crash::RegisterModule("pspc", 0x10000, 0x100000, "abc123");
+	logging::Write(LogLevel::Info, "TEST", "token SECRET_TOKEN_VALUE at /home/alice/psp/save");
+
+	const std::string description =
+	    "  Game freezes at /home/alice/save with SECRET_TOKEN_VALUE\r\n"
+	    "Line two\twith \x1b[31mescape\x07 and bad utf8 \xff\n\n";
+	const std::string id = crash::WriteBugReport(cfg, description);
+	CHECK(!id.empty());
+	CHECK(id.find(' ') == std::string::npos && id.find('/') == std::string::npos);
+	const fs::path report = dir / "reports" / id / "report.json";
+	CHECK(fs::exists(report));
+	CHECK(!fs::exists(dir / "reports" / id / "stack.txt"));
+	const std::string json = ReadAll(report);
+	const json::Value parsed = json::Value::Parse(json);
+	CHECK(parsed.IsObject());
+	CHECK(parsed["kind"].String() == "bug");
+	CHECK(parsed["bug"]["description"].String().find("Game freezes at ~/save with [redacted]") == 0);
+	CHECK(!parsed.Has("stack") && !parsed.Has("crash"));
+	CHECK(parsed["build"]["platform"].String().size() > 0);
+	CHECK(json.find("\"schema\":1") != std::string::npos);
+	CHECK(json.find("\"kind\":\"bug\"") != std::string::npos);
+	CHECK(json.find("\"process\":\"launcher\"") != std::string::npos);
+	CHECK(json.find("\"bug\":{\"description\":") != std::string::npos);
+	CHECK(json.find("\"stack\"") == std::string::npos);
+	CHECK(json.find("\"crash\"") == std::string::npos);
+	CHECK(json.find("Game freezes at ~/save with [redacted]") != std::string::npos);
+	CHECK(json.find("SECRET_TOKEN_VALUE") == std::string::npos);
+	CHECK(json.find("/home/alice") == std::string::npos);
+	CHECK(json.find("\\nLine two\\twith ?[31mescape? and bad utf8 ?") != std::string::npos);
+	CHECK(json.find("\"backend\":\"opengl\"") != std::string::npos);
+	CHECK(json.find("\"video_driver\":\"x11\"") != std::string::npos);
+	CHECK(json.find("\"id\":\"ULUS10041\"") != std::string::npos);
+	CHECK(json.find("\"name\":\"pspc\"") != std::string::npos);
+	CHECK(json.find("\"uptime_ms\":5678") != std::string::npos);
+	CHECK(json.find("token [redacted] at ~/psp/save") != std::string::npos);
+	CHECK(json.find("\"endpoint\":\"https://collector.example\"") != std::string::npos);
+	crash::Stop();
+
+	// Empty or whitespace-only descriptions are rejected.
+	CHECK(crash::WriteBugReport(cfg, "").empty());
+	CHECK(crash::WriteBugReport(cfg, " \r\n\t ").empty());
+	// Without an active session the supplied config still provides the context.
+	const std::string standalone = crash::WriteBugReport(cfg, "standalone bug");
+	CHECK(!standalone.empty());
+	const std::string standaloneJson = ReadAll(dir / "reports" / standalone / "report.json");
+	CHECK(standaloneJson.find("\"kind\":\"bug\"") != std::string::npos);
+	CHECK(standaloneJson.find("\"firmware\":\"6.60\"") != std::string::npos);
+	CHECK(standaloneJson.find("\"os\":{\"name\":") != std::string::npos);
+	// Overlong descriptions are truncated safely.
+	const std::string huge(20000, 'x');
+	const std::string truncated = crash::WriteBugReport(cfg, huge);
+	CHECK(!truncated.empty());
+	const std::string truncatedJson = ReadAll(dir / "reports" / truncated / "report.json");
+	CHECK(truncatedJson.find(std::string(8192, 'x')) != std::string::npos);
+	CHECK(truncatedJson.find(std::string(8193, 'x')) == std::string::npos);
 	crash::ClearQueue(dir);
 }
 

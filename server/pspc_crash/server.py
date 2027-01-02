@@ -2,7 +2,6 @@
 """The PSPC Crash collector HTTP API. See server/README.md for the endpoints."""
 
 import json
-import re
 import ssl
 import sys
 import threading
@@ -10,13 +9,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
+from .sanitize import sanitize_report
 from .store import StoreError
 
 DEFAULT_MAX_REPORT_BYTES = 2 * 1024 * 1024
 DEFAULT_RATE_LIMIT = 30
 DEFAULT_RATE_WINDOW = 3600
-CRASH_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
-REQUIRED_KEYS = ('schema', 'crash_id', 'kind', 'process', 'time_utc', 'build', 'crash')
 
 
 class RateLimiter:
@@ -108,23 +106,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_body(self):
         # Read before answering (see pspc_network): an unread body can reset the connection.
+        # Reject ambiguous framing (Transfer-Encoding, conflicting Content-Length) so a
+        # request body can never be smuggled past the size limit as a follow-up request.
+        if self.headers.get('Transfer-Encoding'):
+            self.close_connection = True
+            raise StoreError(400, 'bad_request', 'Transfer-Encoding is not supported.')
+        values = self.headers.get_all('Content-Length') or []
+        if len(values) > 1:
+            self.close_connection = True
+            raise StoreError(400, 'bad_request', 'Conflicting Content-Length headers.')
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-        except ValueError:
-            length = 0
+            length = int(values[0]) if values else 0
+        except (TypeError, ValueError):
+            self.close_connection = True
+            raise StoreError(400, 'bad_request', 'Invalid Content-Length header.')
+        if length < 0:
+            self.close_connection = True
+            raise StoreError(400, 'bad_request', 'Invalid Content-Length header.')
         if length > self.server.max_report_bytes:
             self.close_connection = True
             self._body = None
             return
-        if length <= 0:
+        if length == 0:
             self._body = b''
             return
         self._body = self.rfile.read(length)
 
     def _dispatch(self, method):
         path = self.path.split('?', 1)[0].rstrip('/')
-        self._read_body()
         try:
+            self._read_body()
             if not self._is_https():
                 raise StoreError(403, 'https_required', 'Crash reports are accepted only over HTTPS.')
             route = ROUTES.get((method, path))
@@ -163,20 +174,9 @@ class Handler(BaseHTTPRequestHandler):
         if content_type != 'application/json':
             raise StoreError(400, 'bad_content_type', 'Content-Type must be application/json.')
         try:
-            data = json.loads(self._body.decode('utf-8'))
-        except (ValueError, UnicodeDecodeError):
-            raise StoreError(400, 'bad_json', 'The request body is not JSON.')
-        if not isinstance(data, dict):
-            raise StoreError(400, 'bad_json', 'The report must be a JSON object.')
-        schema = data.get('schema')
-        if type(schema) is not int or schema != 1:
-            raise StoreError(400, 'bad_schema', 'Unsupported report schema.')
-        crash_id = data.get('crash_id')
-        if not isinstance(crash_id, str) or not CRASH_ID_RE.fullmatch(crash_id):
-            raise StoreError(400, 'bad_crash_id', 'Invalid crash_id.')
-        for key in REQUIRED_KEYS:
-            if key not in data:
-                raise StoreError(400, 'missing_field', 'Missing required field: %s.' % key)
+            data, stored = sanitize_report(self._body)
+        except StoreError:
+            raise
         build = data.get('build') if isinstance(data.get('build'), dict) else {}
         game = data.get('game') if isinstance(data.get('game'), dict) else {}
 
@@ -184,10 +184,10 @@ class Handler(BaseHTTPRequestHandler):
             return value if isinstance(value, str) else None
 
         report_id = self.server.store.save_report(
-            self._body, crash_id=crash_id, schema=1,
+            stored, crash_id=data['crash_id'], schema=1,
             platform=text(build.get('platform')), app_version=text(build.get('version')),
             kind=text(data.get('kind')), game_id=text(game.get('id')))
-        self.server.log_line('crash report stored: %s (%s)' % (report_id, crash_id))
+        self.server.log_line('crash report stored: %s (%s)' % (report_id, data['crash_id']))
         self._send(201, {'id': report_id})
 
 

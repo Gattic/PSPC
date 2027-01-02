@@ -257,6 +257,46 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    private void showBugReportDialog() {
+        if (!PspcEnv.crashReports(this)) {
+            Toast.makeText(this, "Turn on Send crash reports and save Settings to send a bug report.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(5);
+        input.setMaxLines(10);
+        input.setHint("Describe the bug and what you expected to happen");
+        int pad = dp(12);
+        input.setPadding(pad, pad, pad, pad);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Report a bug")
+                .setMessage("Your description is sent with the same environment details as a crash report "
+                        + "(no call stack). Do not include passwords or personal information.")
+                .setView(input)
+                .setPositiveButton("Send", null)
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            send.setAllCaps(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
+            send.setOnClickListener(v -> {
+                String id = BugReporter.write(this, input.getText().toString());
+                if (id == null) {
+                    Toast.makeText(this, "Enter a description first.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                CrashUploader.uploadAsync(this, executor);
+                Toast.makeText(this, PspcEnv.crashEndpointNormalized(this).isEmpty()
+                        ? "Bug report saved on this device." : "Bug report sent.", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+
     private void showSettings() {
         SharedPreferences prefs = PspcEnv.prefs(this);
         LinearLayout root = new LinearLayout(this);
@@ -310,6 +350,11 @@ public class MainActivity extends Activity {
         crashNote.setTextSize(12);
         crashNote.setTextColor(Color.LTGRAY);
         root.addView(crashNote);
+
+        Button reportBug = new Button(this);
+        reportBug.setText("Report a bug...");
+        root.addView(reportBug);
+        reportBug.setOnClickListener(v -> showBugReportDialog());
 
         EditText adhoc = addField(root, "Ad hoc server (host or host:port)", PspcEnv.getString(this, PspcEnv.KEY_ADHOC, "localhost"), false);
         EditText firmware = addField(root, "Firmware version reported to games", PspcEnv.getString(this, PspcEnv.KEY_FIRMWARE, "6.60"), false);

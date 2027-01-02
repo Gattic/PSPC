@@ -177,11 +177,20 @@ python -m pspc_crash --db crashes.sqlite --reports-dir reports serve --listen 0.
 ### Endpoint
 
 `POST /v1/crashes` is the only public data route; there is no public list, search or download.
-Send `Content-Type: application/json` with a schema 1 crash report (`schema`, `crash_id` matching
-`[A-Za-z0-9._-]{1,64}`, `kind`, `process`, `time_utc`, `build`, `crash` are required; the rest is
-optional). A valid upload returns `201 {"id": "<storage id>"}`. Malformed or invalid reports get
-`400`, an oversized body `413`, and more than 30 submissions per client address per hour `429`.
-`GET /v1/info` returns the server name and version. Stored files are never served over HTTP.
+Send `Content-Type: application/json` with a schema 1 report: `schema`, `crash_id` matching
+`[A-Za-z0-9._-]{1,64}`, `kind`, `process`, `time_utc` and `build` are required; crash reports
+(`kind` `signal`, `exception`, `fatal` or `java_exception`) also require `crash`, and bug
+reports (`kind` `bug`) require `bug` with a non-empty `description` and must not carry crash
+details or a non-empty `stack`. The remaining sections are optional. A valid upload returns
+`201 {"id": "<storage id>"}`. Malformed or invalid reports get `400`, an oversized body `413`,
+and more than 30 submissions per client address per hour `429`. `GET /v1/info` returns the
+server name and version. Stored files are never served over HTTP.
+
+The collector validates and sanitizes every report before storing it (`pspc_crash/sanitize.py`):
+duplicate JSON keys, non-finite numbers, excessive nesting, ambiguous request framing and
+unknown top-level fields are rejected; known fields are type- and size-bounded; all strings
+have control/format characters replaced (no ANSI escapes, NULs or bidi overrides); and the
+sanitized report is stored as ASCII-escaped JSON (unchanged bodies are stored byte-for-byte).
 
 Plain HTTP requests are refused with `403` and `{"error":"https_required"}`. There are no
 accounts: reports are untrusted data, never executed. Use HTTPS on the internet, either with

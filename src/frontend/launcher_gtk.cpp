@@ -19,6 +19,7 @@
 
 void SyncLauncherCrash();
 
+
 namespace {
 namespace fs = std::filesystem;
 std::vector<frontend::GameInfo> games;
@@ -28,6 +29,7 @@ GtkWidget *window, *list, *search, *status, *output;
 bool closing = false;
 bool launcherCrashStarted = false;
 bool launcherUploadStarted = false;
+void ReportBug(GtkWindow *parent);
 struct Job {
 	struct WorkDirectory {
 		fs::path path;
@@ -495,6 +497,7 @@ void Show() {
 		gamesDir = apppaths::DataPath(config.gamesDir.empty() ? "Games" : config.gamesDir);
 		Refresh();
 	});
+	gtkui::Button(toolbar, "Report a bug", [] { ReportBug(GTK_WINDOW(window)); });
 	gtkui::Button(toolbar, "Plugins", [] { gtkui::Plugins(GTK_WINDOW(window), config); });
 	gtkui::Button(toolbar, "Account / Friends", [] { gtkui::Account(GTK_WINDOW(window), config); });
 	gtkui::Button(toolbar, "Online / Servers", [] {
@@ -623,24 +626,93 @@ void MaybePromptCrashReporting(GtkWindow *parent) {
 		gtkui::Message(parent, "Cannot save the crash reporting choice to pspc.ini.");
 	}
 }
+
+crash::Config LauncherCrashConfig() {
+	crash::Config cfg;
+	cfg.enabled = true;
+	cfg.dir = crash::DefaultDir();
+	cfg.process = "launcher";
+	cfg.endpoint = config.crashServer;
+	cfg.firmware = config.firmware;
+	cfg.aot = config.aot;
+	cfg.renderScale = config.renderScale;
+	cfg.textureFilter = config.textureFilter;
+	cfg.textureUpscale = config.textureUpscale;
+	cfg.windowScale = config.scale;
+	cfg.fullscreen = config.fullscreen;
+	cfg.vsync = config.vsync;
+	if (!config.npToken.empty()) cfg.secrets.push_back(config.npToken);
+	return cfg;
+}
+
+void ReportBug(GtkWindow *parent) {
+	if (!config.crashReports) {
+		gtkui::Message(parent, "Turn on Send crash reports in Settings to send a bug report.", GTK_MESSAGE_INFO);
+		return;
+	}
+	auto *dialog = gtk_dialog_new_with_buttons("Report a Bug", parent,
+	                                          (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+	                                          "Cancel", GTK_RESPONSE_CANCEL, "Send", GTK_RESPONSE_ACCEPT, nullptr);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+	auto *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+	auto *heading = gtk_label_new("Describe the bug");
+	gtk_label_set_xalign(GTK_LABEL(heading), 0);
+	gtk_style_context_add_class(gtk_widget_get_style_context(heading), "title");
+	atk_object_set_name(gtk_widget_get_accessible(heading), "Describe the bug");
+	gtk_box_pack_start(GTK_BOX(box), heading, FALSE, FALSE, 0);
+	std::string info = "Your description is sent with the same information as a crash report (environment, settings, "
+	                   "recent logs and loaded modules), without the crash call stack.";
+	const std::string host = EndpointHost(crash::ResolveEndpoint(config.crashServer));
+	if (!host.empty()) info += " It is sent to the PSPC crash collector at " + host + ".";
+	else info += " It stays on this device until a collector endpoint is configured.";
+	info += " Do not include passwords or personal information.";
+	auto *note = gtk_label_new(info.c_str());
+	gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(note), 0);
+	gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
+	auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+	gtk_widget_set_size_request(scroll, 520, 220);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+	auto *view = gtk_text_view_new();
+	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+	gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(view), FALSE);
+	atk_object_set_name(gtk_widget_get_accessible(view), "Bug description");
+	gtk_container_add(GTK_CONTAINER(scroll), view);
+	gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
+	gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), box);
+	gtk_widget_show_all(dialog);
+	while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+		GtkTextIter start, end;
+		gtk_text_buffer_get_bounds(buffer, &start, &end);
+		char *raw = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+		const std::string description = raw ? raw : "";
+		g_free(raw);
+		crash::Config cfg = LauncherCrashConfig();
+		const std::string id = crash::WriteBugReport(cfg, description);
+		if (id.empty()) {
+			gtkui::Message(GTK_WINDOW(dialog), "Enter a description of the bug.", GTK_MESSAGE_INFO);
+			continue;
+		}
+		const std::string endpoint = crash::ResolveEndpoint(config.crashServer);
+		if (!endpoint.empty()) {
+			crash::UploadPendingAsync(crash::DefaultDir(), endpoint, std::string("PSPC/") + PSPC_VERSION, cfg.secrets,
+			                          cfg.home);
+		}
+		gtkui::Message(GTK_WINDOW(dialog),
+		               endpoint.empty() ? "Bug report saved on this device."
+		                                : "Bug report queued for the PSPC collector.",
+		               GTK_MESSAGE_INFO);
+		break;
+	}
+	gtk_widget_destroy(dialog);
+}
 } // namespace
 
 void SyncLauncherCrash() {
 	if (config.crashReports) {
-		crash::Config cfg;
-		cfg.enabled = true;
-		cfg.dir = crash::DefaultDir();
-		cfg.process = "launcher";
-		cfg.endpoint = config.crashServer;
-		cfg.firmware = config.firmware;
-		cfg.aot = config.aot;
-		cfg.renderScale = config.renderScale;
-		cfg.textureFilter = config.textureFilter;
-		cfg.textureUpscale = config.textureUpscale;
-		cfg.windowScale = config.scale;
-		cfg.fullscreen = config.fullscreen;
-		cfg.vsync = config.vsync;
-		if (!config.npToken.empty()) cfg.secrets.push_back(config.npToken);
+		crash::Config cfg = LauncherCrashConfig();
 		crash::Start(cfg);
 		launcherCrashStarted = true;
 		if (!launcherUploadStarted) {
