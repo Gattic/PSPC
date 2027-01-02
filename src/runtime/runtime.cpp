@@ -32,6 +32,7 @@
 #include "runtime/core/memory.h"
 #include "runtime/hle/display.h"
 #include "runtime/hle/hle.h"
+#include "runtime/hle/modules/audio_hle.h"
 #include "runtime/hle/modules/modules.h"
 #include "runtime/hle/modules/net_hle.h"
 #include "runtime/hle/modules/net_selftest.h"
@@ -741,6 +742,14 @@ int Run(const Options &o) {
 		});
 	}
 
+	if (!o.dumpAudio.empty()) {
+		fs::path p = fs::u8path(o.dumpAudio);
+		if (!p.parent_path().empty()) {
+			std::error_code ec;
+			fs::create_directories(p.parent_path(), ec);
+		}
+		audiohle::OpenAudioDump(o.dumpAudio);
+	}
 	int rc = host::Run(
 		hc,
 		[&]() -> int {
@@ -788,6 +797,7 @@ int Run(const Options &o) {
 		[]() { sched::PostFromHost([]() { sched::RequestStop(0); }); });
 	finished = true;
 	if (watchdog.joinable()) watchdog.join();
+	audiohle::CloseAudioDump();
 	logging::Shutdown();
 	return rc;
 }

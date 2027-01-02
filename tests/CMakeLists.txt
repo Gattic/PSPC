@@ -56,6 +56,9 @@ add_test(NAME firmware_discovery COMMAND ${Python3_EXECUTABLE} -I
 set_tests_properties(firmware_discovery PROPERTIES TIMEOUT 30)
 
 if(TARGET pspc_runtime)
+	add_test(NAME audio_dump COMMAND ${Python3_EXECUTABLE} -I
+		${CMAKE_CURRENT_SOURCE_DIR}/tools/test_audio_dump.py $<TARGET_FILE:pspc>)
+	set_tests_properties(audio_dump PROPERTIES TIMEOUT 60)
 	# Opt-in native-window check; run explicitly because it changes desktop fullscreen state.
 	add_executable(pspc_host_fullscreen_tests host/test_fullscreen.cpp)
 	target_link_libraries(pspc_host_fullscreen_tests PRIVATE pspc_runtime)

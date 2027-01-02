@@ -39,7 +39,8 @@ The rest is the plan. The four decisions in Phase 3 are deferred, as a to-do lis
   - Daxter's and Combat Ops' DLLs predate their hints.
   - MHFU's overlays can't be compiled ahead of time.
 - **Not checked:**
-  - audio: headless runs have no sound output (0.1);
+  - audio in the games: `--dump-audio` and `smoke_games.py --audio` now report per-checkpoint
+    levels (0.1); non-silent menus and battles in the games still need the game images;
   - online play: covered by `docs/combat-ops-server.md` and `docs/gamespy-server.md`, run by hand.
 
 ## Ground rules
@@ -61,7 +62,7 @@ The rest is the plan. The four decisions in Phase 3 are deferred, as a to-do lis
   - `--no-plugins` (which no longer lays the plugins folder over ms0:);
   - an explicit flash0.
 
-## Phase 0: The harness (done, apart from 0.1 and 0.2)
+## Phase 0: The harness (done, apart from 0.2)
 
 What went in:
 
@@ -108,13 +109,17 @@ What went in:
   - **After:** a jump that leaves its stack unwinds (docs/RECOMPILER.md).
   - **Regression test:** `tests/guest/coroutines`.
 
-### 0.1 Headless audio check (S-M)
+### 0.1 Headless audio check (S-M) — done
 - **The problem:** nothing checks sound today. The games' sound engines run without errors
   (SAS, ATRAC3, `sceAudioOutputPannedBlocking`), but headless runs mix to nowhere.
-- **The change:** `pspc --dump-audio <wav>`, from the mixer in
-  `src/runtime/hle/modules/audio.cpp` (`AudioUpdate`), as PPSSPP's `bDumpAudio` does. Then a
-  per-checkpoint level (silent, or RMS over the last second) in the harness.
-- **Verify:** non-silent menus and battles in every game. Deliberately muting a voice shows up.
+- **The change:** `pspc --dump-audio <wav>` writes the 44.1kHz stereo mixer output (PCM16 WAV)
+  from `AudioUpdate()` in `src/runtime/hle/modules/audio.cpp`, including headless runs.
+  `tools/smoke_games.py --audio` keeps each run's `audio.wav` and prints the RMS over the second
+  before every checkpoint (silent vs sound). Verified by `tests/tools/test_audio_dump.py`
+  (WAV header/format/closure through a headless run, plus the checkpoint RMS helper on a
+  synthetic tone/silence file) and the CTest `audio_dump` target.
+- **Verify:** non-silent menus and battles in every game (needs the game images). Deliberately
+  muting a voice shows up.
 
 ### 0.2 Interpreter against the native references (S)
 - **The change:** `smoke_games.py --interp --refs-mode aot` compares interpreted frames with the

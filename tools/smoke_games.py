@@ -40,6 +40,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import wave
 import zlib
 from functools import reduce
 
@@ -142,6 +143,9 @@ def run_one(args, game, presses, points, flash0):
     out.mkdir(parents=True, exist_ok=True)
     for f in out.glob('frame_*.bmp'):
         f.unlink()
+    audio = out / 'audio.wav'
+    if audio.exists():
+        audio.unlink()
     # Networking off (a game that starts it makes PSPC keep real time) and a fixed boot time (games
     # seed their random numbers from the clock): the same input then gives the same frames.
     # A fresh memory stick: no saves from earlier runs or from playing (which would change the
@@ -161,6 +165,8 @@ def run_one(args, game, presses, points, flash0):
     cmd += ['--flash0', str(flash0), '--flash1', args.flash1]
     if args.aot_dir:
         cmd += ['--aot-dir', args.aot_dir]
+    if args.audio:
+        cmd += ['--dump-audio', str(audio)]
     if args.interp:
         cmd.append('--interp')
     for p in presses:
@@ -194,6 +200,34 @@ def run_one(args, game, presses, points, flash0):
     errors = list(dict.fromkeys(l for l in err.splitlines() if l.startswith('[E]')))
     return {'game': game, 'status': status, 'last': frames[-1].stem if frames else '-', 'frames': len(frames),
             'distinct': distinct, 'crash': crash, 'errors': errors, 'out': out, 'points': points}
+
+
+def checkpoint_audio_levels(path, points):
+    """{vblank: (rms, silent)} over the second leading up to each checkpoint."""
+    if not path.exists():
+        return {}
+    try:
+        with wave.open(str(path), 'rb') as w:
+            frames, rate, channels, width = w.getnframes(), w.getframerate(), w.getnchannels(), w.getsampwidth()
+            raw = w.readframes(frames)
+    except (OSError, wave.Error):
+        return {}
+    if width != 2 or channels < 1 or rate <= 0:
+        return {}
+    out = {}
+    for vb, _, _ in points:
+        end = min(frames, int(vb * rate / 60))
+        start = max(0, end - rate)
+        count = end - start
+        if count <= 0:
+            out[vb] = (0.0, True)
+            continue
+        total = 0.0
+        for i in range(start * channels, end * channels):
+            total += struct.unpack_from('<h', raw, i * 2)[0] ** 2
+        rms = math.sqrt(total / (count * channels))
+        out[vb] = (rms, rms < 0.5)
+    return out
 
 
 def check(result, refs, flash0):
@@ -250,6 +284,8 @@ def main():
     ap.add_argument('--max-seconds', type=int, default=600, help='wall-time limit for checkpoint runs')
     ap.add_argument('--every', type=int, default=300, help='dump a frame every N VBlanks (no checkpoints)')
     ap.add_argument('--interp', action='store_true')
+    ap.add_argument('--audio', action='store_true',
+                    help='dump mixer output to audio.wav per game and report each checkpoint\'s RMS level')
     ap.add_argument('--jobs', type=int, default=2)
     ap.add_argument('--out', default=str(ROOT / 'build' / 'smoke'))
     ap.add_argument('--refs', default=str(ROOT / 'build' / 'checkpoints'), help='reference frames')
@@ -304,6 +340,11 @@ def main():
             elif f or verdict.startswith(('no reference', 'within')) or args.record:
                 print('    %6d %-32s %s' % (vb, label[:32], verdict))
             failed = failed or f
+        if args.audio and r['points']:
+            levels = checkpoint_audio_levels(r['out'] / 'audio.wav', r['points'])
+            for vb, _, _ in r['points']:
+                rms, silent = levels.get(vb, (0.0, True))
+                print('    %6d audio RMS %8.1f (%s)' % (vb, rms, 'silent' if silent else 'sound'))
         for l in r['crash']:
             print('    ' + l[:150])
         for l in r['errors'][:5]:

@@ -13,8 +13,11 @@
 // Register_sceAudio() also registers every other audio library (see audio_hle.h).
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <string>
 #include <vector>
 
 #include "audio/guest_memory.h"
@@ -156,6 +159,8 @@ s64 g_meBusyUntilUs = 0;
 
 s32 g_mixBuffer[kHwBlock * 2];
 std::vector<s16> g_hostBuffer;
+FILE *g_dumpFile = nullptr;
+u64 g_dumpDataBytes = 0;
 double g_mixCostUs = 0;  // debug stats: time spent in AudioUpdate since the last report
 u64 g_mixCostBlocks = 0;
 
@@ -515,6 +520,36 @@ void SubmitToHost() {
 	}
 }
 
+void WriteWavHeader(FILE *f, u32 dataBytes) {
+	u8 header[44] = {};
+	const u32 riffSize = dataBytes > 0xFFFFFFFFu - 36 ? 0xFFFFFFFFu : dataBytes + 36;
+	auto wr32 = [](u8 *p, u32 v) {
+		p[0] = (u8)v;
+		p[1] = (u8)(v >> 8);
+		p[2] = (u8)(v >> 16);
+		p[3] = (u8)(v >> 24);
+	};
+	auto wr16 = [](u8 *p, u16 v) {
+		p[0] = (u8)v;
+		p[1] = (u8)(v >> 8);
+	};
+	memcpy(header + 0, "RIFF", 4);
+	wr32(header + 4, riffSize);
+	memcpy(header + 8, "WAVEfmt ", 8);
+	wr32(header + 16, 16);           // fmt chunk size
+	wr16(header + 20, 1);            // PCM
+	wr16(header + 22, 2);            // stereo
+	wr32(header + 24, kHwRate);      // sample rate
+	wr32(header + 28, kHwRate * 4);  // byte rate (2 channels * 16-bit)
+	wr16(header + 32, 4);            // block align
+	wr16(header + 34, 16);           // bits per sample
+	memcpy(header + 36, "data", 4);
+	wr32(header + 40, dataBytes);
+	fseek(f, 0, SEEK_SET);
+	fwrite(header, 1, sizeof(header), f);
+	fseek(f, 0, SEEK_END);
+}
+
 void AudioUpdate() {
 	const bool timing = logging::g_level <= LogLevel::Debug;
 	const auto mixStart = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -528,10 +563,20 @@ void AudioUpdate() {
 	g_audioMixing = false;
 	if (woke) RescheduleAfterWake();
 
+	s16 block[kHwBlock * 2];
+	for (int i = 0; i < kHwBlock * 2; i++) block[i] = audio::ClampS16(g_mixBuffer[i]);
+	if (g_dumpFile) {
+		if (fwrite(block, sizeof(s16), kHwBlock * 2, g_dumpFile) == kHwBlock * 2) {
+			g_dumpDataBytes += kHwBlock * 2 * sizeof(s16);
+		} else {
+			LOGW("AUDIO", "Audio dump write failed; closing dump file");
+			CloseAudioDump();
+		}
+	}
 	if (!host::IsHeadless()) {
 		const size_t old = g_hostBuffer.size();
 		g_hostBuffer.resize(old + kHwBlock * 2);
-		for (int i = 0; i < kHwBlock * 2; i++) g_hostBuffer[old + i] = audio::ClampS16(g_mixBuffer[i]);
+		memcpy(g_hostBuffer.data() + old, block, sizeof(block));
 	}
 	if (timing) {
 		g_mixCostUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - mixStart).count();
@@ -881,6 +926,27 @@ u32 sceVaudioSetAlcMode(int alcMode) { return 0; }
 }  // namespace
 
 // ---- Shared helpers ----
+
+void OpenAudioDump(const std::string &path) {
+	CloseAudioDump();
+	g_dumpFile = fopen(path.c_str(), "wb");
+	if (!g_dumpFile) {
+		LOGW("AUDIO", "Cannot open --dump-audio %s", path.c_str());
+		return;
+	}
+	g_dumpDataBytes = 0;
+	WriteWavHeader(g_dumpFile, 0);
+	LOGI("AUDIO", "Dumping mixer output to %s", path.c_str());
+}
+
+void CloseAudioDump() {
+	if (!g_dumpFile) return;
+	const u32 size = g_dumpDataBytes > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)g_dumpDataBytes;
+	WriteWavHeader(g_dumpFile, size);
+	fclose(g_dumpFile);
+	g_dumpFile = nullptr;
+	g_dumpDataBytes = 0;
+}
 
 void EnsureInit() {
 	if (g_inited) return;
